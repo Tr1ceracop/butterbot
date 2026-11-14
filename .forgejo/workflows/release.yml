@@ -45,7 +45,8 @@ jobs:
               -ldflags "-s -w -X git.tr1ceracop.de/gitea_admin/butterbot/internal/app.Version=$TAG" \
               -o "dist/butterbot-$TAG-linux-$arch" ./cmd/butterbot
           done
-          "./dist/butterbot-$TAG-linux-amd64" --version
+          host_arch=$(nix develop -c go env GOHOSTARCH)
+          "./dist/butterbot-$TAG-linux-$host_arch" --version
       - name: Changelog
         run: |
           if previous=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null); then
