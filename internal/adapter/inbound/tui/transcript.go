@@ -12,15 +12,20 @@ import (
 
 // Basic ANSI colours, so the TUI follows the terminal's theme.
 var (
-	userStyle      = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("4"))
-	dimStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	toolStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
-	errorStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-	warningStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
-	addedStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
-	removedStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-	cardStyle      = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
-	cardTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5"))
+	dimStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	toolStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
+	errorStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	warningStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	addedStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	removedStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	cardStyle       = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
+	cardTitleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5"))
+	sentPromptStyle = lipgloss.NewStyle().
+			Background(lipgloss.Color("8")).
+			Border(lipgloss.ThickBorder(), false, false, false, true).
+			BorderForeground(lipgloss.Color("4")).
+			BorderBackground(lipgloss.Color("8")).
+			Padding(0, 1)
 )
 
 type itemKind int
@@ -208,10 +213,25 @@ func (transcript *transcript) warn(text string) {
 	transcript.items = append(transcript.items, item{kind: warningItem, text: text})
 }
 
+// spaced items stand apart: a blank line above and below.
+func (kind itemKind) spaced() bool {
+	switch kind {
+	case userItem, commentsItem, groupItem, turnItem:
+		return true
+	}
+	return false
+}
+
+// endsSpaced tells whether text following the transcript needs a blank line.
+func (transcript *transcript) endsSpaced() bool {
+	last := len(transcript.items) - 1
+	return last >= 0 && transcript.items[last].kind.spaced()
+}
+
 // render reuses cached items, except groups with running calls, which
 // show the spinner's current frame. The group at markedItem is the one the
 // Tools tab shows. itemStarts holds each item's first line, then the line
-// count.
+// count; a blank line between items counts to the one above it.
 func (transcript *transcript) render(width int, spinnerFrame string, markedItem int) (string, []int) {
 	blocks := make([]string, 0, len(transcript.items))
 	itemStarts := make([]int, 0, len(transcript.items)+1)
@@ -225,6 +245,10 @@ func (transcript *transcript) render(width int, spinnerFrame string, markedItem 
 			cached.renderedWidth = width
 			cached.renderedMarked = marked
 		}
+		if index > 0 && (cached.kind.spaced() || transcript.items[index-1].kind.spaced()) {
+			blocks = append(blocks, "")
+			line++
+		}
 		blocks = append(blocks, cached.rendered)
 		itemStarts = append(itemStarts, line)
 		line += strings.Count(cached.rendered, "\n") + 1
@@ -236,16 +260,16 @@ func (transcript *transcript) renderItem(item item, width int, spinnerFrame stri
 	wrap := lipgloss.NewStyle().Width(max(width, 20))
 	switch item.kind {
 	case userItem:
-		return "\n" + userStyle.Render("› ") + wrap.Width(max(width-2, 18)).Render(item.text)
+		return renderSentPrompt(item.text, width)
 	case commentsItem:
 		cards := make([]string, 0, len(item.comments)+1)
 		for _, comment := range item.comments {
 			cards = append(cards, renderCommentCard(comment, width))
 		}
 		if strings.TrimSpace(item.text) != "" {
-			cards = append(cards, userStyle.Render("› ")+wrap.Width(max(width-2, 18)).Render(item.text))
+			cards = append(cards, renderSentPrompt(item.text, width))
 		}
-		return "\n" + strings.Join(cards, "\n")
+		return strings.Join(cards, "\n")
 	case replyItem:
 		return renderMarkdown(item.text, width)
 	case groupItem:
@@ -258,6 +282,10 @@ func (transcript *transcript) renderItem(item item, width int, spinnerFrame stri
 		return warningStyle.Render(wrap.Render("! " + item.text))
 	}
 	return ""
+}
+
+func renderSentPrompt(text string, width int) string {
+	return sentPromptStyle.Width(max(width, 20)).Render(text)
 }
 
 func renderTurnSeparator(turn domain.Turn, width int) string {

@@ -61,23 +61,25 @@ func TestRenderCacheFollowsWidth(t *testing.T) {
 	chatModel := newTestModel(&fakeChat{})
 	chatModel = apply(chatModel, domain.EntryAdded{Entry: domain.AgentReply{Text: markdownReply}})
 	reply := &chatModel.transcript.items[0]
-	if reply.renderedWidth != 80 {
-		t.Fatalf("reply not cached at width 80: %d", reply.renderedWidth)
+	contentWidth := 80 - 2*chatMargin
+	if reply.renderedWidth != contentWidth {
+		t.Fatalf("reply not cached at width %d: %d", contentWidth, reply.renderedWidth)
 	}
 	reply.rendered = "cached"
-	if rendered, _ := chatModel.transcript.render(80, "", -1); rendered != "cached" {
+	if rendered, _ := chatModel.transcript.render(contentWidth, "", -1); rendered != "cached" {
 		t.Errorf("cache not used: %q", rendered)
 	}
 
 	updated, _ := chatModel.Update(tea.WindowSizeMsg{Width: 30, Height: 30})
 	chatModel = updated.(model)
 	reply = &chatModel.transcript.items[0]
-	if reply.renderedWidth != 30 || reply.rendered == "cached" {
+	contentWidth = 30 - 2*chatMargin
+	if reply.renderedWidth != contentWidth || reply.rendered == "cached" {
 		t.Fatalf("width change did not re-render: width %d, %q", reply.renderedWidth, reply.rendered)
 	}
 	for _, line := range strings.Split(reply.rendered, "\n") {
-		if width := ansi.StringWidth(line); width > 30 {
-			t.Errorf("line wider than 30 cells (%d): %q", width, ansi.Strip(line))
+		if width := ansi.StringWidth(line); width > contentWidth {
+			t.Errorf("line wider than %d cells (%d): %q", contentWidth, width, ansi.Strip(line))
 		}
 	}
 }

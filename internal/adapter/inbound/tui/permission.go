@@ -43,7 +43,7 @@ func (chatModel model) permissionView() string {
 		return ""
 	}
 	request := chatModel.permissions[0]
-	boxWidth := max(chatModel.chatWidth(), 20)
+	boxWidth := max(chatModel.chatContentWidth(), 20)
 	lines := []string{warningStyle.Bold(true).Render("Allow " + request.Tool + "?")}
 	if request.Description != "" {
 		lines = append(lines, request.Description)

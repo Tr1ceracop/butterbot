@@ -18,13 +18,23 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
 
-const inputHeight = 3
+const (
+	inputHeight = 3
+	// chatMargin is the blank space left and right of the chat's content.
+	chatMargin = 2
+	// inputFrame is what the input box adds around the textarea: border and
+	// padding across, border plus the blank line above it down.
+	inputFrameWidth  = 4
+	inputFrameHeight = 3
+)
 
 var (
 	statusStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	statusBusyStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	headerStyle     = lipgloss.NewStyle().Bold(true)
 	promptStyle     = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3")).Padding(0, 1)
+	inputBoxStyle   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
+	chatMarginStyle = lipgloss.NewStyle().Padding(0, chatMargin)
 )
 
 // updateMsg carries a chat update into the program; chatClosedMsg follows
@@ -90,10 +100,13 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 	input := textarea.New()
 	input.Placeholder = "Message the agent…"
 	input.ShowLineNumbers = false
-	input.Prompt = "› "
+	input.Prompt = ""
 	input.CharLimit = 0
 	input.SetHeight(inputHeight)
 	input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
+	inputStyles := input.Styles()
+	inputStyles.Focused.CursorLine = lipgloss.NewStyle()
+	input.SetStyles(inputStyles)
 	input.Focus()
 
 	chatModel := model{
@@ -387,14 +400,17 @@ func (chatModel *model) layout(resized bool) {
 		return
 	}
 	following := chatModel.viewport.AtBottom() || resized
-	chatWidth := chatModel.chatWidth()
-	chatModel.input.SetWidth(chatWidth)
+	chatWidth := chatModel.chatContentWidth()
+	chatModel.input.SetWidth(max(chatWidth-inputFrameWidth, 1))
 	chatModel.commentInput.SetWidth(chatModel.paneWidth())
-	transcriptHeight := chatModel.height - inputHeight - 2 - chatModel.promptHeight()
+	transcriptHeight := chatModel.bodyHeight() - inputHeight - inputFrameHeight - chatModel.promptHeight()
 	chatModel.viewport.SetWidth(chatWidth)
 	chatModel.viewport.SetHeight(max(transcriptHeight, 1))
 	content, itemStarts := chatModel.transcript.render(chatWidth, chatModel.spinner.View(), chatModel.markedItem())
 	if chatModel.streaming != "" {
+		if chatModel.transcript.endsSpaced() {
+			content += "\n"
+		}
 		content += "\n" + lipgloss.NewStyle().Width(chatWidth).Render(chatModel.streaming)
 	}
 	if missing := chatModel.viewport.Height() - lipgloss.Height(content); missing > 0 {
@@ -472,7 +488,8 @@ func (chatModel model) chatView() string {
 	if prompt := chatModel.permissionView(); prompt != "" {
 		parts = append(parts, prompt)
 	}
-	return strings.Join(append(parts, chatModel.input.View()), "\n")
+	parts = append(parts, "", inputBoxStyle.Width(chatModel.chatContentWidth()).Render(chatModel.input.View()))
+	return chatMarginStyle.Render(strings.Join(parts, "\n"))
 }
 
 // headerView names the workspace, its branch and model, and on the right

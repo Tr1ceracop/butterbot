@@ -47,6 +47,11 @@ func (chatModel model) chatWidth() int {
 	return chatModel.width
 }
 
+// chatContentWidth is the chat's width inside its margins.
+func (chatModel model) chatContentWidth() int {
+	return max(chatModel.chatWidth()-2*chatMargin, 1)
+}
+
 func (chatModel model) paneWidth() int {
 	if chatModel.split() {
 		return chatModel.width - chatModel.chatWidth() - 1

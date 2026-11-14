@@ -134,8 +134,12 @@ func scrolledModel(t *testing.T, width int) model {
 func TestClickMapsThroughTheScrolledChat(t *testing.T) {
 	chatModel := scrolledModel(t, 100)
 	_, bottomRow := cellOf(t, chatModel, "reply 11", 0)
-	chatModel = wheelAt(t, chatModel, 5, bottomRow, tea.MouseWheelUp)
-	chatModel = wheelAt(t, chatModel, 5, bottomRow, tea.MouseWheelUp)
+	for range 10 {
+		if strings.Contains(plainView(chatModel), "reply 6") {
+			break
+		}
+		chatModel = wheelAt(t, chatModel, 5, bottomRow, tea.MouseWheelUp)
+	}
 	if chatModel.viewport.AtBottom() {
 		t.Fatal("the wheel does not scroll the chat")
 	}
@@ -177,7 +181,7 @@ func TestSplitLayoutClicks(t *testing.T) {
 		t.Error("a click on a turn header changed the selection")
 	}
 
-	_, inputRow := cellOf(t, chatModel, "›", 0)
+	_, inputRow := cellOf(t, chatModel, "Message the agent", 0)
 	chatModel = clickAt(t, chatModel, 3, inputRow)
 	if chatModel.pane.focused {
 		t.Error("a click on the input does not focus it")

@@ -156,7 +156,7 @@ func TestShowsTheConversation(t *testing.T) {
 		domain.ReplyStreamed{Text: "tests "},
 	)
 	view := plainView(chatModel)
-	for _, want := range []string{"earlier question", "› run the tests", "⚙ Ran 1 command", "▸", "All tests", "work · main · haiku", "turn 1 · ", "working", "23f19692", "esc interrupt"} {
+	for _, want := range []string{"earlier question", "┃ run the tests", "⚙ Ran 1 command", "▸", "All tests", "work · main · haiku", "turn 1 · ", "working", "23f19692", "esc interrupt"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view lacks %q:\n%s", want, view)
 		}
