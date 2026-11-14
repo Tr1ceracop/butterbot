@@ -1,0 +1,54 @@
+name: checks
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+  push:
+    branches: [develop, main]
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Job containers are unprivileged, so the Nix build sandbox cannot set up its namespaces.
+  NIX_CONFIG: |
+    experimental-features = nix-command flakes
+    sandbox = false
+  # Internal service: no ingress hairpin, no external TLS.
+  REPO_URL: http://forgejo-http.forgejo.svc.cluster.local:3000/${{ github.repository }}.git
+  COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+
+jobs:
+  test:
+    runs-on: docker
+    container:
+      image: nixos/nix:2.35.4
+    steps:
+      # actions/checkout needs node, which the nix image lacks.
+      - name: Checkout
+        run: |
+          git init -q .
+          git remote add origin "$REPO_URL"
+          git fetch -q --depth 1 origin "$COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Vet
+        run: nix develop -c go vet ./...
+      - name: Test
+        run: nix develop -c go test ./...
+
+  build:
+    runs-on: docker
+    container:
+      image: nixos/nix:2.35.4
+    steps:
+      - name: Checkout
+        run: |
+          git init -q .
+          git remote add origin "$REPO_URL"
+          git fetch -q --depth 1 origin "$COMMIT"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='%H %s'
+      - name: Build
+        run: nix build -L
