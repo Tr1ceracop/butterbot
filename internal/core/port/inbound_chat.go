@@ -68,6 +68,10 @@ type ChatSession interface {
 	HostDiffView(ctx context.Context, scope DiffScope, target DiffTarget, sideBySide bool) (domain.HostCommand, error)
 	// RenderChange colours an uncommitted edit, e.g. a permission preview.
 	RenderChange(ctx context.Context, change domain.FileChange) (domain.RenderedDiff, error)
-	// Close interrupts a running turn, stops the agent and releases the session.
+	// Close interrupts a running turn, stops the agent and releases the
+	// session; an agent slow to stop is killed.
 	Close() error
+	// Kill is Close without waiting: it kills the agent at once and records
+	// a running turn as stopped.
+	Kill() error
 }

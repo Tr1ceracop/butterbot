@@ -57,6 +57,7 @@ type message struct {
 type sendCommand struct{ message message }
 type interruptCommand struct{}
 type closeCommand struct{}
+type killCommand struct{}
 type closeGraceOverCommand struct{}
 type answeredCommand struct{ entry domain.PermissionAnswered }
 
@@ -143,6 +144,15 @@ func (session *session) Interrupt(ctx context.Context) error {
 // updates nobody reads any more and releases the session.
 func (session *session) Close() error {
 	session.post(closeCommand{})
+	return session.finish()
+}
+
+func (session *session) Kill() error {
+	session.post(killCommand{})
+	return session.finish()
+}
+
+func (session *session) finish() error {
 	for range session.updates {
 	}
 	<-session.done
@@ -179,7 +189,9 @@ func (session *session) pump() {
 				events = nil
 				break
 			}
-			session.handleEvent(ctx, event)
+			if session.handleEvent(ctx, event) {
+				events = nil
+			}
 		case <-session.wake:
 			if session.handleInbox(ctx) {
 				events = nil
@@ -189,8 +201,27 @@ func (session *session) pump() {
 	if session.current != nil {
 		session.recordTurn(ctx, domain.TurnEnded{Status: domain.TurnFailed, Result: "the agent stopped mid-turn"})
 	}
-	session.exitErr = session.agent.Close()
+	session.exitErr = session.closeAgent()
 	session.publish(domain.AgentStopped{Err: session.exitErr})
+}
+
+// closeAgent kills an agent that does not exit within ExitGrace of its
+// input closing, e.g. as it waits for work it runs in the background.
+func (session *session) closeAgent() error {
+	closed := make(chan error, 1)
+	go func() { closed <- session.agent.Close() }()
+	timer := time.NewTimer(session.dependencies.ExitGrace)
+	defer timer.Stop()
+	select {
+	case err := <-closed:
+		return err
+	case <-timer.C:
+	}
+	session.warn("the agent did not exit in time; killing it")
+	if err := session.agent.Kill(); err != nil {
+		session.warn("killing the agent: " + err.Error())
+	}
+	return <-closed
 }
 
 // handleInbox reports whether the agent was closed, ending the pump.
@@ -218,6 +249,15 @@ func (session *session) handleInbox(ctx context.Context) bool {
 				}
 				time.AfterFunc(session.dependencies.CloseGrace, func() { session.post(closeGraceOverCommand{}) })
 			}
+		case killCommand:
+			session.closing = true
+			session.queue = nil
+			if err := session.agent.Kill(); err != nil {
+				session.warn("killing the agent: " + err.Error())
+			}
+			if session.current != nil {
+				session.recordTurn(ctx, domain.TurnEnded{Status: domain.TurnFailed, Result: "stopped: the user quit"})
+			}
 		case closeGraceOverCommand:
 			if session.current != nil {
 				session.warn("the agent did not stop the turn in time")
@@ -232,7 +272,8 @@ func (session *session) handleInbox(ctx context.Context) bool {
 	return false
 }
 
-func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent) {
+// handleEvent reports whether the agent is done, ending the pump.
+func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent) bool {
 	switch event := event.(type) {
 	case domain.SessionStarted:
 		session.bind(event.SessionID)
@@ -258,18 +299,18 @@ func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent
 		session.publish(domain.PermissionAsked{Request: event})
 	case domain.TurnEnded:
 		if session.current == nil {
-			return
+			return false
 		}
 		session.recordTurn(ctx, event)
 		if session.closing {
 			session.queue = nil
-			_ = session.agent.Close()
-			return
+			return true
 		}
 		session.startNextTurn(ctx)
 	case domain.AgentWarning:
 		session.warn(event.Text)
 	}
+	return false
 }
 
 func (session *session) startNextTurn(ctx context.Context) {

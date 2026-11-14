@@ -214,6 +214,8 @@ func TestEscapeInterruptsAndCtrlCQuitsTwice(t *testing.T) {
 		t.Errorf("interrupts %d", chat.interrupts)
 	}
 
+	chatModel = apply(chatModel, domain.EntryAdded{Entry: domain.TurnRecorded{Turn: domain.Turn{Index: 1, Status: domain.TurnFailed}}})
+
 	chatModel = typeText(t, chatModel, "draft")
 	chatModel, cmd := press(t, chatModel, ctrlC)
 	if cmd != nil || chatModel.input.Value() != "" {
@@ -229,6 +231,37 @@ func TestEscapeInterruptsAndCtrlCQuitsTwice(t *testing.T) {
 	}
 	if _, quits := cmd().(tea.QuitMsg); !quits {
 		t.Error("second ctrl+c does not quit")
+	}
+}
+
+func TestQuittingDuringATurnAsksBeforeKillingTheAgent(t *testing.T) {
+	chatModel := newTestModel(&fakeChat{})
+	chatModel = apply(chatModel, domain.TurnStarted{Index: 1})
+	yesKey := tea.KeyPressMsg{Code: 'y', Text: "y"}
+	noKey := tea.KeyPressMsg{Code: 'n', Text: "n"}
+
+	chatModel, cmd := press(t, chatModel, ctrlC, ctrlC)
+	if cmd != nil || !strings.Contains(plainView(chatModel), "A turn is running. Quit and stop the agent? y/n") {
+		t.Fatalf("no confirmation:\n%s", plainView(chatModel))
+	}
+	chatModel, cmd = press(t, chatModel, noKey)
+	if cmd != nil || chatModel.confirmingQuit || chatModel.killOnQuit {
+		t.Error("n did not keep the chat")
+	}
+	if strings.Contains(plainView(chatModel), "Quit and stop the agent") {
+		t.Error("prompt still shown after n")
+	}
+
+	chatModel, _ = press(t, chatModel, ctrlC, ctrlC)
+	chatModel, cmd = press(t, chatModel, yesKey)
+	if cmd == nil {
+		t.Fatal("y does not quit")
+	}
+	if _, quits := cmd().(tea.QuitMsg); !quits {
+		t.Error("y does not quit")
+	}
+	if !chatModel.killOnQuit {
+		t.Error("y does not kill the agent")
 	}
 }
 

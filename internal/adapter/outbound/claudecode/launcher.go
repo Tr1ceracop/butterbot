@@ -14,18 +14,21 @@ var DefaultCommand = []string{"claude"}
 // Launcher runs an agent command that speaks Claude Code's stream-json,
 // e.g. claude itself or a wrapper running it in a container.
 type Launcher struct {
-	spawner port.ProcessSpawner
-	command []string
+	spawner     port.ProcessSpawner
+	command     []string
+	killCommand []string
 }
 
 var _ port.AgentLauncher = (*Launcher)(nil)
 
-// NewLauncher appends the launch's flags to command; an empty command is DefaultCommand.
-func NewLauncher(spawner port.ProcessSpawner, command []string) *Launcher {
+// NewLauncher appends the launch's flags to command; an empty command is
+// DefaultCommand. killCommand, if set, runs before the agent is killed, for
+// a wrapper that would orphan claude, see port.ProcessSpec.KillArgv.
+func NewLauncher(spawner port.ProcessSpawner, command, killCommand []string) *Launcher {
 	if len(command) == 0 {
 		command = DefaultCommand
 	}
-	return &Launcher{spawner: spawner, command: slices.Clone(command)}
+	return &Launcher{spawner: spawner, command: slices.Clone(command), killCommand: slices.Clone(killCommand)}
 }
 
 func (launcher *Launcher) Capabilities() domain.AgentCapabilities {
@@ -34,8 +37,9 @@ func (launcher *Launcher) Capabilities() domain.AgentCapabilities {
 
 func (launcher *Launcher) Launch(ctx context.Context, workspaceRoot string, launch domain.AgentLaunch) (port.AgentSession, error) {
 	process, err := launcher.spawner.Spawn(ctx, port.ProcessSpec{
-		Dir:  workspaceRoot,
-		Argv: append(slices.Clone(launcher.command), launchFlags(launch)...),
+		Dir:      workspaceRoot,
+		Argv:     append(slices.Clone(launcher.command), launchFlags(launch)...),
+		KillArgv: launcher.killCommand,
 	})
 	if err != nil {
 		return nil, err

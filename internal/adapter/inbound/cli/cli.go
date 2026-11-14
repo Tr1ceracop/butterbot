@@ -30,6 +30,8 @@ type Settings struct {
 	AgentType string
 	// AgentCommand replaces the adapter's default command; empty keeps it.
 	AgentCommand []string
+	// AgentKillCommand runs before the agent is killed; empty runs nothing.
+	AgentKillCommand []string
 }
 
 type ChatFactory func(ctx context.Context, settings Settings) (port.Chat, error)
@@ -50,17 +52,24 @@ one so far.
 Arguments after -- go to the agent: by default they are appended to its
 command line (claude); with --agent they are the agent command itself, run
 instead of claude, and butterbot appends the adapter's flags (stream-json,
-permission prompts, --resume, system prompt) to it.`
+permission prompts, --resume, system prompt) to it.
+
+Quitting closes the agent's input and kills it if it does not exit soon.
+A wrapper such as podman exec dies on that kill but leaves the agent in the
+container running: --agent-kill names a shell command that stops the agent
+itself, run before the kill.`
 
 const examples = `  butterbot
   butterbot --new -- --model haiku
   butterbot --dir ~/src/api --yolo
-  butterbot --state /tmp/state --agent -- podman exec -i -w "$PWD" sandbox claude`
+  butterbot --state /tmp/state --agent -- podman exec -i -w "$PWD" sandbox claude
+  butterbot --agent-kill 'podman exec sandbox pkill -f claude' --agent -- podman exec -i sandbox claude`
 
 // New takes the agent types the factory knows; the first is the default.
 func New(newChat ChatFactory, build Build, agentTypes []string) *cobra.Command {
 	var settings Settings
 	var newSession, yolo, agentCommand bool
+	var agentKillCommand string
 	command := &cobra.Command{
 		Use:          "butterbot [flags] [-- agent args]",
 		Short:        "A terminal front end for coding agents",
@@ -87,6 +96,9 @@ func New(newChat ChatFactory, build Build, agentTypes []string) *cobra.Command {
 			} else {
 				agentArgs = args
 			}
+			if agentKillCommand != "" {
+				settings.AgentKillCommand = []string{"sh", "-c", agentKillCommand}
+			}
 			return runChat(cmd, newChat, settings, port.ChatOptions{New: newSession, Yolo: yolo, AgentArgs: agentArgs})
 		},
 	}
@@ -99,6 +111,7 @@ func New(newChat ChatFactory, build Build, agentTypes []string) *cobra.Command {
 	flags.BoolVar(&yolo, "yolo", false, "skip the agent's permission prompts (claude: --dangerously-skip-permissions)")
 	flags.StringVar(&settings.AgentType, "agent-type", agentTypes[0], "the agent: "+strings.Join(agentTypes, ", "))
 	flags.BoolVar(&agentCommand, "agent", false, "the arguments after -- are the agent command, run instead of the agent type's default")
+	flags.StringVar(&agentKillCommand, "agent-kill", "", "shell command run before the agent is killed, e.g. to stop it inside a container")
 	return command
 }
 

@@ -12,7 +12,7 @@ import (
 type AgentLauncher interface {
 	Capabilities() domain.AgentCapabilities
 	// Launch runs the agent in workspaceRoot, where it keeps its sessions;
-	// cancelling ctx interrupts it.
+	// cancelling ctx stops it.
 	Launch(ctx context.Context, workspaceRoot string, launch domain.AgentLaunch) (AgentSession, error)
 }
 
@@ -24,6 +24,10 @@ type AgentSession interface {
 	// Interrupt stops the current turn; the session stays usable.
 	Interrupt(ctx context.Context) error
 	AnswerPermission(ctx context.Context, requestID string, decision domain.PermissionDecision) error
-	// Close ends the session and waits for the agent to exit.
+	// Close ends the agent's input and waits for it to exit, which may take
+	// until work it runs is done.
 	Close() error
+	// Kill stops the agent at once, mid-turn or not; Events still ends with
+	// domain.AgentExited.
+	Kill() error
 }

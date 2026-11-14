@@ -37,13 +37,17 @@ func Run(ctx context.Context, chat port.ChatSession, options Options) error {
 		}
 		program.Send(chatClosedMsg{})
 	}()
-	_, runErr := program.Run()
+	finalModel, runErr := program.Run()
 	if errors.Is(runErr, tea.ErrProgramKilled) && ctx.Err() != nil {
 		runErr = nil
 	}
+	closeChat := chat.Close
+	if quitModel, ok := finalModel.(model); ok && quitModel.killOnQuit {
+		closeChat = chat.Kill
+	}
 	// The user quit: an agent exiting non-zero on the closed input, e.g.
 	// after an interrupted turn, is no error; a crash showed in the chat.
-	return errors.Join(runErr, withoutExitErrors(chat.Close()))
+	return errors.Join(runErr, withoutExitErrors(closeChat()))
 }
 
 // withoutExitErrors drops agent exits from a possibly joined error and keeps

@@ -167,6 +167,10 @@ func (session *session) Close() error {
 	return session.exitErr
 }
 
+func (session *session) Kill() error {
+	return session.process.Kill()
+}
+
 func (session *session) write(value any) error {
 	encoded, err := json.Marshal(value)
 	if err != nil {

@@ -23,6 +23,9 @@ type Dependencies struct {
 	// CloseGrace is how long Close waits for an interrupted turn to end
 	// before it stops the agent anyway; it defaults to 10 seconds.
 	CloseGrace time.Duration
+	// ExitGrace is how long closing waits for the agent to exit after its
+	// input ended before it kills the agent; it defaults to 5 seconds.
+	ExitGrace time.Duration
 }
 
 type Service struct {
@@ -37,6 +40,9 @@ func New(dependencies Dependencies) *Service {
 	}
 	if dependencies.CloseGrace == 0 {
 		dependencies.CloseGrace = 10 * time.Second
+	}
+	if dependencies.ExitGrace == 0 {
+		dependencies.ExitGrace = 5 * time.Second
 	}
 	return &Service{dependencies: dependencies}
 }

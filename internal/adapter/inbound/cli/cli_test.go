@@ -73,6 +73,16 @@ func TestAgentTakesTheCommandAfterDash(t *testing.T) {
 	}
 }
 
+func TestAgentKillRunsThroughTheShell(t *testing.T) {
+	result := invoke(t, true, "--agent-kill", "podman exec box pkill -f claude", "--agent", "--", "podman", "exec", "-i", "box", "claude")
+	if !errors.Is(result.err, errStop) {
+		t.Fatalf("err %v", result.err)
+	}
+	if want := []string{"sh", "-c", "podman exec box pkill -f claude"}; !reflect.DeepEqual(result.settings.AgentKillCommand, want) {
+		t.Errorf("kill command %q", result.settings.AgentKillCommand)
+	}
+}
+
 func TestAgentTypeSelectsTheAdapter(t *testing.T) {
 	result := invoke(t, true, "--agent-type", "other", "--agent", "--", "wrapper")
 	if !errors.Is(result.err, errStop) {

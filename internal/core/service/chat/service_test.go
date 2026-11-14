@@ -38,6 +38,11 @@ type fakeAgent struct {
 	mutex      sync.Mutex
 	answers    map[string]domain.PermissionDecision
 	closed     bool
+	// exitsOnlyWhenKilled makes Close wait for Kill, like an agent with
+	// background work.
+	exitsOnlyWhenKilled bool
+	killed              chan struct{}
+	killOnce            sync.Once
 }
 
 func newFakeAgent() *fakeAgent {
@@ -46,6 +51,7 @@ func newFakeAgent() *fakeAgent {
 		sent:       make(chan string, 8),
 		interrupts: make(chan struct{}, 8),
 		answers:    map[string]domain.PermissionDecision{},
+		killed:     make(chan struct{}),
 	}
 }
 
@@ -65,13 +71,35 @@ func (agent *fakeAgent) AnswerPermission(_ context.Context, requestID string, de
 	return nil
 }
 func (agent *fakeAgent) Close() error {
+	if agent.exitsOnlyWhenKilled {
+		<-agent.killed
+	}
+	agent.exit()
+	return agent.exitErr
+}
+
+func (agent *fakeAgent) Kill() error {
+	agent.killOnce.Do(func() { close(agent.killed) })
+	agent.exit()
+	return nil
+}
+
+func (agent *fakeAgent) wasKilled() bool {
+	select {
+	case <-agent.killed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (agent *fakeAgent) exit() {
 	agent.closeOnce.Do(func() {
 		agent.mutex.Lock()
 		agent.closed = true
 		agent.mutex.Unlock()
 		close(agent.events)
 	})
-	return agent.exitErr
 }
 
 type fakeLauncher struct {
@@ -801,5 +829,77 @@ func TestRenderedDiffsFollowTheScope(t *testing.T) {
 	}
 	if err := closeChat(t, chat); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestKillStopsTheAgentAtOnceAndRecordsTheTurnAsStopped(t *testing.T) {
+	fixture := newFixture()
+	fixture.agent.exitsOnlyWhenKilled = true
+	ctx := context.Background()
+	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chat.Send(ctx, "work"); err != nil {
+		t.Fatal(err)
+	}
+	expectSent(t, fixture.agent, "work")
+	fixture.agent.events <- domain.SessionStarted{SessionID: "s1"}
+
+	result := make(chan error, 1)
+	go func() { result <- chat.Kill() }()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("kill waits")
+	}
+	if !fixture.agent.wasKilled() {
+		t.Error("agent not killed")
+	}
+	select {
+	case <-fixture.agent.interrupts:
+		t.Error("kill interrupted the agent first")
+	default:
+	}
+	log := fixture.conversations.log("s1")
+	recorded, ok := log[len(log)-1].(domain.TurnRecorded)
+	if !ok || recorded.Turn.Status != domain.TurnFailed || recorded.Turn.Index != 1 || len(recorded.Turn.After) != 2 {
+		t.Errorf("killed turn not recorded as stopped: %#v", log)
+	}
+	if fixture.conversations.isLocked("s1") {
+		t.Error("session still locked")
+	}
+}
+
+func TestCloseKillsAnIdleAgentThatDoesNotExit(t *testing.T) {
+	fixture := newFixture()
+	fixture.agent.exitsOnlyWhenKilled = true
+	fixture.service.dependencies.ExitGrace = 20 * time.Millisecond
+	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+	if !fixture.agent.wasKilled() {
+		t.Error("agent not killed")
+	}
+}
+
+func TestCloseLeavesAnIdleAgentThatExits(t *testing.T) {
+	fixture := newFixture()
+	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+	if fixture.agent.wasKilled() {
+		t.Error("agent killed though it exited")
 	}
 }

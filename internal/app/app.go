@@ -65,7 +65,7 @@ func openChat(ctx context.Context, settings cli.Settings) (port.Chat, error) {
 func newLauncher(settings cli.Settings) (port.AgentLauncher, error) {
 	switch settings.AgentType {
 	case "claude":
-		return claudecode.NewLauncher(localprocess.Spawner{}, settings.AgentCommand), nil
+		return claudecode.NewLauncher(localprocess.Spawner{}, settings.AgentCommand, settings.AgentKillCommand), nil
 	}
 	return nil, fmt.Errorf("unknown agent type %q", settings.AgentType)
 }

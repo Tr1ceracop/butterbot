@@ -38,6 +38,13 @@ func (process *fakeProcess) Stdout() io.Reader     { return process.stdoutReader
 func (process *fakeProcess) Stderr() io.Reader     { return process.stderrReader }
 func (process *fakeProcess) Wait() error           { return process.exitErr }
 
+func (process *fakeProcess) Kill() error {
+	process.exitErr = &port.ExitError{Code: -1}
+	process.stdoutWriter.Close()
+	process.stderrWriter.Close()
+	return nil
+}
+
 // exitOnStdinClose ends the process once the session closes its input, as
 // claude does.
 func (process *fakeProcess) exitOnStdinClose(sent chan<- map[string]any) {
@@ -188,5 +195,21 @@ func TestSessionReportsExit(t *testing.T) {
 	}
 	if err := session.Close(); err != nil {
 		t.Errorf("close %v", err)
+	}
+}
+
+func TestSessionKillEndsTheAgentWithoutItsInputClosing(t *testing.T) {
+	process := newFakeProcess()
+	session := startSession(process)
+
+	if err := session.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	exited, ok := nextEvent(t, session.Events()).(domain.AgentExited)
+	if exitError, isExit := errors.AsType[*port.ExitError](exited.Err); !ok || !isExit || exitError.Code != -1 {
+		t.Errorf("exit event %+v", exited)
+	}
+	if err := session.Close(); err == nil {
+		t.Error("close after kill reported no exit error")
 	}
 }

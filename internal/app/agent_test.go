@@ -29,7 +29,7 @@ func TestClaudeSessionEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	root := newRepo(t, filepath.Join(resolvedTempDir(t), "repo"), map[string]string{"README.md": "e2e\n"})
-	launcher := claudecode.NewLauncher(localprocess.Spawner{}, nil)
+	launcher := claudecode.NewLauncher(localprocess.Spawner{}, nil, nil)
 	session, err := launcher.Launch(ctx, root, domain.AgentLaunch{
 		// The user's settings may default to a mode that would let the Bash
 		// call below run without asking.
@@ -115,7 +115,7 @@ func TestChatEndToEnd(t *testing.T) {
 	target := filepath.Join(root, "butterbot-chat-e2e.txt")
 	repoName := filepath.Base(root)
 
-	chat, err := newChat(layout, claudecode.NewLauncher(localprocess.Spawner{}, nil)).Open(ctx, port.ChatOptions{New: true, AgentArgs: []string{"--model", "haiku"}})
+	chat, err := newChat(layout, claudecode.NewLauncher(localprocess.Spawner{}, nil, nil)).Open(ctx, port.ChatOptions{New: true, AgentArgs: []string{"--model", "haiku"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func TestChatEndToEnd(t *testing.T) {
 		t.Errorf("logged %d entries, turns %v, err %v", len(entries), domain.TurnsOf(entries), err)
 	}
 
-	resumed, err := newChat(layout, claudecode.NewLauncher(localprocess.Spawner{}, nil)).Open(ctx, port.ChatOptions{AgentArgs: []string{"--model", "haiku"}})
+	resumed, err := newChat(layout, claudecode.NewLauncher(localprocess.Spawner{}, nil, nil)).Open(ctx, port.ChatOptions{AgentArgs: []string{"--model", "haiku"}})
 	if err != nil {
 		t.Fatal(err)
 	}

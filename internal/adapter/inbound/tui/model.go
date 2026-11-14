@@ -60,6 +60,10 @@ type model struct {
 	stopped     bool
 	stopErr     error
 	quitArmed   bool
+	// confirmingQuit asks whether to quit and kill a running turn's agent;
+	// killOnQuit is the yes.
+	confirmingQuit bool
+	killOnQuit     bool
 	// notice briefly confirms an action in the status bar, e.g. a copy.
 	notice string
 
@@ -212,6 +216,16 @@ func (chatModel *model) startSpinner() tea.Cmd {
 func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	keystroke := msg.String()
 	chatModel.notice = ""
+	if chatModel.confirmingQuit {
+		switch keystroke {
+		case "y":
+			chatModel.killOnQuit = chatModel.busy && !chatModel.stopped
+			return chatModel, tea.Quit
+		case "n", "esc":
+			chatModel.confirmingQuit = false
+		}
+		return chatModel, nil
+	}
 	if keystroke != "ctrl+c" {
 		chatModel.quitArmed = false
 	}
@@ -221,7 +235,15 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			chatModel.input.Reset()
 			return chatModel, nil
 		}
-		if chatModel.quitArmed || chatModel.stopped {
+		if chatModel.stopped {
+			return chatModel, tea.Quit
+		}
+		if chatModel.quitArmed {
+			chatModel.quitArmed = false
+			if chatModel.busy {
+				chatModel.confirmingQuit = true
+				return chatModel, nil
+			}
 			return chatModel, tea.Quit
 		}
 		chatModel.quitArmed = true
@@ -481,6 +503,8 @@ func (chatModel model) state() string {
 func (chatModel model) statusView() string {
 	var keys []string
 	switch {
+	case chatModel.confirmingQuit:
+		return statusBusyStyle.Render("A turn is running. Quit and stop the agent? y/n")
 	case chatModel.quitArmed:
 		return statusBusyStyle.Render("ctrl+c again to quit")
 	case chatModel.paneHasKeys():

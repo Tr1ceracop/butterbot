@@ -49,6 +49,8 @@ func (agent *scriptedAgent) Close() error {
 	return nil
 }
 
+func (agent *scriptedAgent) Kill() error { return agent.Close() }
+
 func TestChatRendersTurnAndBranchDiffs(t *testing.T) {
 	isolateGitConfig(t)
 	ctx := context.Background()
