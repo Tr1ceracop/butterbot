@@ -31,7 +31,7 @@
 
     devShells = forAllSystems (pkgs: {
       default = pkgs.mkShell {
-        packages = with pkgs; [go gopls golangci-lint delve];
+        packages = with pkgs; [go gopls golangci-lint delve forgejo-mcp];
       };
     });
   };
