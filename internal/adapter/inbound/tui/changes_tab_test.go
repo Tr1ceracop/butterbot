@@ -17,6 +17,10 @@ import (
 var ctrlD = tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl}
 
 func (chat *fakeChat) RenderDiff(_ context.Context, scope port.DiffScope, target port.DiffTarget) ([]domain.RenderedDiff, error) {
+	if scope.BetweenTurns {
+		chat.betweenRequests = append(chat.betweenRequests, scope.Turn)
+		return chat.betweenDiffs[scope.Turn], nil
+	}
 	chat.diffRequests = append(chat.diffRequests, scope.Turn)
 	if err := chat.diffErrors[scope.Turn]; err != nil {
 		return nil, err

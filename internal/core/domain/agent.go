@@ -123,6 +123,22 @@ type PermissionRequested struct {
 	Action      ToolAction
 }
 
+// TurnBegan reports that the agent started a turn, for a sent message or
+// on its own, e.g. to react to a finished background task. It comes before
+// the turn's other events and ends with TurnEnded.
+type TurnBegan struct{}
+
+// MessageTaken reports that the turn in progress answers the oldest sent
+// message not yet taken; it comes before the turn's replies and tool calls.
+// A turn without it was started by the agent itself.
+type MessageTaken struct{}
+
+// TaskChanged reports work the agent runs beside its turns: a background
+// subagent or a background command.
+type TaskChanged struct {
+	Task Task
+}
+
 // AgentWarning is a line the agent's process wrote to stderr.
 type AgentWarning struct {
 	Text string
@@ -141,6 +157,9 @@ func (AgentThinking) agentEvent()       {}
 func (ToolUse) agentEvent()             {}
 func (ToolResult) agentEvent()          {}
 func (TurnEnded) agentEvent()           {}
+func (TurnBegan) agentEvent()           {}
+func (MessageTaken) agentEvent()        {}
+func (TaskChanged) agentEvent()         {}
 func (PermissionRequested) agentEvent() {}
 func (AgentWarning) agentEvent()        {}
 func (AgentExited) agentEvent()         {}

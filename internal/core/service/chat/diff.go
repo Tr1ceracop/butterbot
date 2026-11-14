@@ -66,12 +66,22 @@ func (session *session) diffRanges(ctx context.Context, scope port.DiffScope, on
 	if scope.Turn == 0 {
 		return session.branchRanges(ctx, onlyRepo)
 	}
-	turns := session.Turns()
-	turnIndex := slices.IndexFunc(turns, func(turn domain.Turn) bool { return turn.Index == scope.Turn })
-	if turnIndex < 0 {
-		return nil, fmt.Errorf("turn %d: %w", scope.Turn, domain.ErrNoSuchTurn)
+	var diffRanges []domain.DiffRange
+	if scope.BetweenTurns {
+		records := session.BetweenTurns()
+		recordIndex := slices.IndexFunc(records, func(record domain.ChangesBetweenTurns) bool { return record.AfterTurn == scope.Turn })
+		if recordIndex < 0 {
+			return nil, fmt.Errorf("changes after turn %d: %w", scope.Turn, domain.ErrNoSuchTurn)
+		}
+		diffRanges = rangesBetween(records[recordIndex].From, records[recordIndex].To)
+	} else {
+		turns := session.Turns()
+		turnIndex := slices.IndexFunc(turns, func(turn domain.Turn) bool { return turn.Index == scope.Turn })
+		if turnIndex < 0 {
+			return nil, fmt.Errorf("turn %d: %w", scope.Turn, domain.ErrNoSuchTurn)
+		}
+		diffRanges = turnRanges(turns[turnIndex])
 	}
-	diffRanges := turnRanges(turns[turnIndex])
 	if onlyRepo != "" {
 		diffRanges = slices.DeleteFunc(diffRanges, func(diffRange domain.DiffRange) bool { return diffRange.Repo != onlyRepo })
 	}
@@ -80,13 +90,18 @@ func (session *session) diffRanges(ctx context.Context, scope port.DiffScope, on
 
 // turnRanges covers the repos snapshotted both before and after the turn.
 func turnRanges(turn domain.Turn) []domain.DiffRange {
+	return rangesBetween(turn.Before, turn.After)
+}
+
+// rangesBetween covers the repos snapshotted in both sets.
+func rangesBetween(from, to domain.SnapshotSet) []domain.DiffRange {
 	var diffRanges []domain.DiffRange
-	for _, repo := range slices.Sorted(maps.Keys(turn.After)) {
-		before, recorded := turn.Before[repo]
+	for _, repo := range slices.Sorted(maps.Keys(to)) {
+		fromCommit, recorded := from[repo]
 		if !recorded {
 			continue
 		}
-		diffRanges = append(diffRanges, domain.DiffRange{Repo: repo, From: before, To: turn.After[repo]})
+		diffRanges = append(diffRanges, domain.DiffRange{Repo: repo, From: fromCommit, To: to[repo]})
 	}
 	return diffRanges
 }

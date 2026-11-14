@@ -73,6 +73,9 @@ func outcomeLines(call *toolCall, width int) ([]string, bool) {
 	case callDenied:
 		return append([]string{warningStyle.Render("⊘ denied")}, styledBlock(call.finished.Output, width, dimStyle)...), true
 	case callInterrupted:
+		if call.task != nil && call.finished != nil {
+			return []string{warningStyle.Render("■ stopped"), dimStyle.Render("the background task was stopped")}, true
+		}
 		if call.finished == nil {
 			return []string{warningStyle.Render("■ interrupted"), dimStyle.Render("no result: the turn ended or the agent stopped")}, true
 		}
@@ -268,6 +271,9 @@ func (chatModel model) subagentDetail(call *toolCall, width int) []string {
 	report := call.finished.Output
 	if run != nil {
 		report = run.Report
+	}
+	if call.task != nil && call.task.Report != "" {
+		report = call.task.Report
 	}
 	if strings.TrimSpace(report) == "" {
 		return lines

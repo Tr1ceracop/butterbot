@@ -56,6 +56,7 @@ func launchFlags(launch domain.AgentLaunch) []string {
 		"--output-format", "stream-json",
 		"--verbose",
 		"--include-partial-messages",
+		"--replay-user-messages",
 	}
 	if launch.SkipPermissions {
 		flags = append(flags, "--dangerously-skip-permissions")

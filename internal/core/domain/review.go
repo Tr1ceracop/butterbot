@@ -18,6 +18,9 @@ type ReviewComment struct {
 	Path string
 	// Turn is the turn whose diff was shown; 0 for the diff since branching.
 	Turn int
+	// BetweenTurns marks the diff of changes made after Turn ended and
+	// before the next turn began.
+	BetweenTurns bool
 	// Snapshot is the commit the diff's new side came from, so the comment
 	// can later tell whether its lines changed.
 	Snapshot string
@@ -98,6 +101,7 @@ const ReviewPrompt = `The user reviews your changes in a diff viewer and can com
 - repo is the repository's directory in your working directory; file is relative to it.
 - lines are line numbers in the new version of the file; removed_lines are line numbers of removed lines in the old version.
 - turn is the message after which the user looked at the diff (absent: the whole branch). The file may have changed since; read it if in doubt.
+- after_turn instead of turn: the lines changed after that message and before the next one, e.g. by a background subagent or by the user.
 - <hunk> holds the commented diff lines as "<marker> <line number> | <text>", marker '+' added, '-' removed, ' ' unchanged.
 Address every comment specifically: answer questions about the lines and make the changes asked for.`
 
@@ -128,7 +132,10 @@ func renderComment(message *strings.Builder, comment ReviewComment) {
 	newLines, removedLines := comment.LineRanges()
 	writeAttribute(message, "lines", newLines)
 	writeAttribute(message, "removed_lines", removedLines)
-	if comment.Turn > 0 {
+	switch {
+	case comment.BetweenTurns:
+		writeAttribute(message, "after_turn", strconv.Itoa(comment.Turn))
+	case comment.Turn > 0:
 		writeAttribute(message, "turn", strconv.Itoa(comment.Turn))
 	}
 	message.WriteString(">\n<hunk>\n")

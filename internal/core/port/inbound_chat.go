@@ -23,6 +23,9 @@ type DiffScope struct {
 	// Turn is a turn's index; 0 means everything since the workspace's
 	// branches left their default branches, up to now.
 	Turn int
+	// BetweenTurns selects the changes made after turn Turn ended and
+	// before the next one began, see domain.ChangesBetweenTurns.
+	BetweenTurns bool
 }
 
 // DiffTarget narrows a rendered diff or host view to one repo, or one file
@@ -57,6 +60,8 @@ type ChatSession interface {
 	Interrupt(ctx context.Context) error
 	// Turns lists the session's turns so far, history included.
 	Turns() []domain.Turn
+	// BetweenTurns lists the recorded changes between turns, history included.
+	BetweenTurns() []domain.ChangesBetweenTurns
 	Diff(ctx context.Context, scope DiffScope) ([]domain.FileDiff, error)
 	// RenderDiff is Diff coloured like the host shows it, one RenderedDiff
 	// per repo with changes; their Files agree with Diff's. The branch scope

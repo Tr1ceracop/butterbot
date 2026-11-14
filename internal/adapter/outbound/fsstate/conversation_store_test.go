@@ -61,6 +61,21 @@ func TestConversationStoreRoundTripsEveryKind(t *testing.T) {
 			After:    domain.SnapshotSet{"api": "bbb222", "web": "ccc333"},
 			Stats:    &domain.TurnStats{FilesChanged: 2, LinesAdded: 10, LinesRemoved: 3},
 		}},
+		domain.TaskUpdated{
+			Task: domain.Task{
+				ID: "b1", RunID: "run-2", ToolUseID: "tool-4", ParentID: "a1", Kind: domain.TaskCommand,
+				Status: domain.TaskCompleted, Description: "wait", Report: "# Done",
+			},
+			At: time.Date(2026, 11, 14, 9, 32, 0, 0, time.UTC),
+		},
+		domain.ChangesBetweenTurns{
+			AfterTurn:  1,
+			From:       domain.SnapshotSet{"api": "bbb222"},
+			To:         domain.SnapshotSet{"api": "ddd444"},
+			Background: true,
+			Stats:      &domain.TurnStats{FilesChanged: 1, LinesAdded: 1},
+		},
+		domain.TurnRecorded{Turn: domain.Turn{Index: 2, ByAgent: true, Before: domain.SnapshotSet{"api": "ddd444"}}},
 	}
 	for _, entry := range entries {
 		if err := store.Append("session-1", entry); err != nil {

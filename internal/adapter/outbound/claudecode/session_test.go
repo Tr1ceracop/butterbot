@@ -121,6 +121,9 @@ func TestSessionRoundTrip(t *testing.T) {
 	if event := nextEvent(t, session.Events()); event != (domain.SessionStarted{SessionID: "s1", Model: "m"}) {
 		t.Errorf("event %+v", event)
 	}
+	if event := nextEvent(t, session.Events()); event != (domain.TurnBegan{}) {
+		t.Errorf("event after session %+v", event)
+	}
 
 	process.emit(t, `{"type":"control_request","request_id":"p1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"t1"}}`)
 	request := nextEvent(t, session.Events()).(domain.PermissionRequested)

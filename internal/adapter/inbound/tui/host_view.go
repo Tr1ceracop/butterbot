@@ -28,7 +28,7 @@ func (chatModel *model) openHostView(sideBySide bool) tea.Cmd {
 		return nil
 	}
 	file := diff.Files[fileIndex]
-	scope := port.DiffScope{Turn: chatModel.shownTurn()}
+	scope := chatModel.shownScope()
 	target := port.DiffTarget{Repo: file.Repo, Path: file.Path()}
 	ctx, chat := chatModel.ctx, chatModel.chat
 	return func() tea.Msg {

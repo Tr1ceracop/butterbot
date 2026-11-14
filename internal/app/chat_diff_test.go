@@ -15,7 +15,9 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
 
-// scriptedAgent runs work on every message, as if it had made the edits, and ends the turn.
+// scriptedAgent runs work on every message, as if it had made the edits, and
+// ends the turn. With unbuffered events, the work runs only after the chat
+// handled TurnBegan and so took the turn's Before snapshot.
 type scriptedAgent struct {
 	work      func()
 	events    chan domain.AgentEvent
@@ -33,8 +35,12 @@ func (agent *scriptedAgent) Capabilities() domain.AgentCapabilities {
 func (agent *scriptedAgent) Events() <-chan domain.AgentEvent { return agent.events }
 
 func (agent *scriptedAgent) Send(context.Context, string) error {
-	agent.work()
-	agent.events <- domain.TurnEnded{Status: domain.TurnSucceeded}
+	go func() {
+		agent.events <- domain.TurnBegan{}
+		agent.events <- domain.MessageTaken{}
+		agent.work()
+		agent.events <- domain.TurnEnded{Status: domain.TurnSucceeded}
+	}()
 	return nil
 }
 
@@ -62,7 +68,7 @@ func TestChatRendersTurnAndBranchDiffs(t *testing.T) {
 
 	agent := &scriptedAgent{
 		work:   func() { writeFiles(t, root, map[string]string{"keep.txt": "1\n\n3\nvier\n"}) },
-		events: make(chan domain.AgentEvent, 8),
+		events: make(chan domain.AgentEvent),
 	}
 	chat, err := newChat(layoutAt(t, root), agent).Open(ctx, port.ChatOptions{New: true})
 	if err != nil {
@@ -163,7 +169,7 @@ func TestChatSnapshotsEveryRepoOfAMultiRepoWorkspace(t *testing.T) {
 		work: func() {
 			writeFiles(t, root, map[string]string{"api/api.txt": "b\n", "web/new.txt": "n\n"})
 		},
-		events: make(chan domain.AgentEvent, 8),
+		events: make(chan domain.AgentEvent),
 	}
 	var warnings strings.Builder
 	chat, err := newChat(layoutAt(t, root), agent).Open(ctx, port.ChatOptions{New: true, Warnings: &warnings})

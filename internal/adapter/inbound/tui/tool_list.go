@@ -137,8 +137,11 @@ func statusIcon(call *toolCall) string {
 }
 
 func statusWord(call *toolCall) string {
-	if call.isSubagent() && call.status() == callDone && call.subagentRunning() {
+	if call.taskRunning() && call.finished != nil || call.isSubagent() && call.status() == callDone && call.subagentRunning() {
 		return "running in the background"
+	}
+	if call.task != nil && call.task.Status == domain.TaskStopped {
+		return "stopped"
 	}
 	switch call.status() {
 	case callRunning:

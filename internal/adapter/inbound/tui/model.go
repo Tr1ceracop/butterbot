@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -57,11 +58,15 @@ type model struct {
 	busy        bool
 	turn        int
 	permissions []domain.PermissionRequested
-	stopped     bool
-	stopErr     error
-	quitArmed   bool
-	// confirmingQuit asks whether to quit and kill a running turn's agent;
-	// killOnQuit is the yes.
+	// runningTasks are the background tasks running now.
+	runningTasks []domain.Task
+	// awaitingTurn is set from sending a message until a turn starts.
+	awaitingTurn bool
+	stopped      bool
+	stopErr      error
+	quitArmed    bool
+	// confirmingQuit asks whether to quit while a turn or background tasks
+	// run; killOnQuit is the yes during a turn.
 	confirmingQuit bool
 	killOnQuit     bool
 	// notice briefly confirms an action in the status bar, e.g. a copy.
@@ -118,8 +123,8 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 			chatModel.markComments(comments.Comments)
 		}
 	}
-	// Nothing runs yet in this process: calls a previous one left open are over.
-	chatModel.transcript.stopOpenCalls()
+	// Nothing runs yet in this process: what a previous one left open is over.
+	chatModel.transcript.stopAll()
 	if turns := chat.Turns(); len(turns) > 0 {
 		chatModel.turn = turns[len(turns)-1].Index
 	}
@@ -165,7 +170,8 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case chatClosedMsg:
 		chatModel.stopped = true
 		chatModel.busy = false
-		chatModel.transcript.stopOpenCalls()
+		chatModel.runningTasks = nil
+		chatModel.transcript.stopAll()
 		chatModel.layout(false)
 		return chatModel, nil
 	case spinner.TickMsg:
@@ -240,7 +246,7 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		if chatModel.quitArmed {
 			chatModel.quitArmed = false
-			if chatModel.busy {
+			if chatModel.busy || len(chatModel.runningTasks) > 0 {
 				chatModel.confirmingQuit = true
 				return chatModel, nil
 			}
@@ -275,7 +281,8 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return chatModel, nil
 	case "esc":
-		if chatModel.busy && chatModel.canInterrupt() {
+		if chatModel.interruptible() {
+			chatModel.awaitingTurn = false
 			chatModel.report(chatModel.chat.Interrupt(chatModel.ctx))
 		}
 		return chatModel, nil
@@ -308,7 +315,9 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if text == "" || chatModel.stopped {
 			return chatModel, nil
 		}
-		chatModel.report(chatModel.chat.Send(chatModel.ctx, text))
+		err := chatModel.chat.Send(chatModel.ctx, text)
+		chatModel.awaitingTurn = chatModel.awaitingTurn || err == nil
+		chatModel.report(err)
 		chatModel.input.Reset()
 		return chatModel, nil
 	}
@@ -343,6 +352,9 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 		chatModel.sessionID, chatModel.agentModel = update.SessionID, update.Model
 	case domain.TurnStarted:
 		chatModel.busy, chatModel.turn = true, update.Index
+		chatModel.awaitingTurn = false
+	case domain.TasksChanged:
+		chatModel.runningTasks = update.Running
 	case domain.PermissionAsked:
 		chatModel.permissions = append(chatModel.permissions, update.Request)
 	case domain.ChatWarning:
@@ -351,7 +363,9 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 		chatModel.stopped, chatModel.stopErr = true, update.Err
 		chatModel.busy = false
 		chatModel.permissions = nil
-		chatModel.transcript.stopOpenCalls()
+		chatModel.runningTasks = nil
+		chatModel.awaitingTurn = false
+		chatModel.transcript.stopAll()
 		if update.Err != nil {
 			chatModel.transcript.warn("the agent stopped: " + update.Err.Error())
 		}
@@ -504,7 +518,7 @@ func (chatModel model) statusView() string {
 	var keys []string
 	switch {
 	case chatModel.confirmingQuit:
-		return statusBusyStyle.Render("A turn is running. Quit and stop the agent? y/n")
+		return statusBusyStyle.Render(chatModel.quitQuestion())
 	case chatModel.quitArmed:
 		return statusBusyStyle.Render("ctrl+c again to quit")
 	case chatModel.paneHasKeys():
@@ -518,7 +532,7 @@ func (chatModel model) statusView() string {
 		}
 	default:
 		keys = []string{"enter send", "shift+enter newline"}
-		if chatModel.busy && chatModel.canInterrupt() {
+		if chatModel.interruptible() {
 			keys = append(keys, "esc interrupt")
 		}
 		if chatModel.pane.open {
@@ -562,6 +576,18 @@ func (chatModel model) statusView() string {
 	return left + strings.Repeat(" ", gap) + right
 }
 
+func (chatModel model) quitQuestion() string {
+	if chatModel.busy {
+		return "A turn is running. Quit and stop the agent? y/n"
+	}
+	noun := "background task"
+	if !slices.ContainsFunc(chatModel.runningTasks, func(task domain.Task) bool { return task.Kind != domain.TaskSubagent }) {
+		noun = "background agent"
+	}
+	count := len(chatModel.runningTasks)
+	return fmt.Sprintf("%d %s running. Quit and stop %s? y/n", count, plural(count, noun, noun+"s"), plural(count, "it", "them"))
+}
+
 func (chatModel model) paneKeys() []string {
 	if chatModel.pane.tab == changesTab {
 		return chatModel.changesKeys()
@@ -584,6 +610,13 @@ func (chatModel model) paneKeys() []string {
 		}
 	}
 	return append(keys, "pgup/pgdown detail", "tab changes", "shift+tab input", "esc close")
+}
+
+// interruptible tells whether esc has something to stop: a turn, one about
+// to start for a sent message, or background tasks.
+func (chatModel model) interruptible() bool {
+	active := chatModel.busy || chatModel.awaitingTurn || len(chatModel.runningTasks) > 0
+	return active && !chatModel.stopped && chatModel.canInterrupt()
 }
 
 func (chatModel model) canInterrupt() bool {

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
@@ -21,6 +22,17 @@ import (
 type SnapshotStore struct {
 	snapshotDir  string
 	workspaceKey string
+
+	lastSnapshotsMutex sync.Mutex
+	lastSnapshots      map[string]lastSnapshot
+}
+
+// lastSnapshot lets Take reuse a commit for an unchanged repo: commits of
+// the same tree and parent differ only by their timestamps.
+type lastSnapshot struct {
+	commit string
+	tree   string
+	parent string
 }
 
 var _ port.SnapshotStore = (*SnapshotStore)(nil)
@@ -60,8 +72,16 @@ func (store *SnapshotStore) Take(ctx context.Context, repo domain.WorkspaceRepo)
 	}
 
 	commitArgs := []string{"commit-tree", tree, "-m", "butterbot snapshot"}
-	if head, err := gitexec.Run(ctx, worktreePath, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err == nil && head != "" {
+	head, err := gitexec.Run(ctx, worktreePath, "rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+	if err != nil {
+		head = ""
+	}
+	if head != "" {
 		commitArgs = append(commitArgs, "-p", head)
+	}
+	snapshotKey := repo.Name + "\x00" + repo.Path
+	if previous, found := store.lastSnapshot(snapshotKey); found && previous.tree == tree && previous.parent == head {
+		return previous.commit, nil
 	}
 	commit, err := gitexec.Output(ctx, snapshotRepo, identityEnv(), commitArgs...)
 	if err != nil {
@@ -71,7 +91,24 @@ func (store *SnapshotStore) Take(ctx context.Context, repo domain.WorkspaceRepo)
 	if _, err := gitexec.Run(ctx, snapshotRepo, "update-ref", "refs/butterbot/"+store.workspaceKey+"/"+commit, commit); err != nil {
 		return "", err
 	}
+	store.rememberSnapshot(snapshotKey, lastSnapshot{commit: commit, tree: tree, parent: head})
 	return commit, nil
+}
+
+func (store *SnapshotStore) lastSnapshot(snapshotKey string) (lastSnapshot, bool) {
+	store.lastSnapshotsMutex.Lock()
+	defer store.lastSnapshotsMutex.Unlock()
+	snapshot, found := store.lastSnapshots[snapshotKey]
+	return snapshot, found
+}
+
+func (store *SnapshotStore) rememberSnapshot(snapshotKey string, snapshot lastSnapshot) {
+	store.lastSnapshotsMutex.Lock()
+	defer store.lastSnapshotsMutex.Unlock()
+	if store.lastSnapshots == nil {
+		store.lastSnapshots = map[string]lastSnapshot{}
+	}
+	store.lastSnapshots[snapshotKey] = snapshot
 }
 
 // writeTree stages the worktree into a copy of the cached index, or into an

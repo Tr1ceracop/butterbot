@@ -26,6 +26,10 @@ type Dependencies struct {
 	// ExitGrace is how long closing waits for the agent to exit after its
 	// input ended before it kills the agent; it defaults to 5 seconds.
 	ExitGrace time.Duration
+	// TakeGrace is how long a sent message may wait after a turn ended for
+	// the agent to take it up before it counts as not delivered; it
+	// defaults to 10 seconds.
+	TakeGrace time.Duration
 }
 
 type Service struct {
@@ -43,6 +47,9 @@ func New(dependencies Dependencies) *Service {
 	}
 	if dependencies.ExitGrace == 0 {
 		dependencies.ExitGrace = 5 * time.Second
+	}
+	if dependencies.TakeGrace == 0 {
+		dependencies.TakeGrace = 10 * time.Second
 	}
 	return &Service{dependencies: dependencies}
 }

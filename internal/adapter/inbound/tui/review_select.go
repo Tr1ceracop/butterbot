@@ -24,10 +24,11 @@ type reviewState struct {
 // pendingComment fixes what the open editor comments on, so a reload of
 // the diff underneath cannot move it.
 type pendingComment struct {
-	file     domain.FileDiff
-	turn     int
-	snapshot string
-	from, to int
+	file         domain.FileDiff
+	turn         int
+	betweenTurns bool
+	snapshot     string
+	from, to     int
 }
 
 // lineMark identifies a commented diff line across reloads and scopes.
@@ -163,7 +164,7 @@ func (chatModel *model) startComment() tea.Cmd {
 	}
 	state.linesFocused = true
 	state.review.composing = true
-	state.review.pending = pendingComment{file: file, turn: chatModel.shownTurn(), snapshot: diff.Snapshot, from: first, to: last}
+	state.review.pending = pendingComment{file: file, turn: chatModel.shownTurn(), betweenTurns: chatModel.showsBetween(), snapshot: diff.Snapshot, from: first, to: last}
 	chatModel.commentInput.Reset()
 	return chatModel.commentInput.Focus()
 }
@@ -190,6 +191,7 @@ func (chatModel *model) handleCommentKey(msg tea.KeyPressMsg) tea.Cmd {
 func (chatModel *model) sendComment(body string) {
 	pending := chatModel.diffPane.review.pending
 	comment, err := domain.NewReviewComment(pending.file, pending.turn, pending.snapshot, pending.from, pending.to, body)
+	comment.BetweenTurns = pending.betweenTurns
 	if err == nil {
 		err = chatModel.chat.SendReview(chatModel.ctx, []domain.ReviewComment{comment}, "")
 	}
@@ -197,6 +199,7 @@ func (chatModel *model) sendComment(body string) {
 		chatModel.notice = "comment: " + err.Error()
 		return
 	}
+	chatModel.awaitingTurn = true
 	chatModel.markComments([]domain.ReviewComment{comment})
 	chatModel.endSelection()
 	chatModel.notice = "comment sent"

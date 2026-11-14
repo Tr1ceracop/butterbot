@@ -31,6 +31,21 @@ type envelope struct {
 	// ToolUseResult is an object or, for errors, a string.
 	ToolUseResult  json.RawMessage  `json:"tool_use_result"`
 	ToolResultMeta []toolResultMeta `json:"tool_result_meta"`
+	// IsReplay marks claude's echo of a message it took up.
+	IsReplay bool `json:"isReplay"`
+}
+
+// taskFields are the fields of the task_* system events.
+type taskFields struct {
+	TaskID         string `json:"task_id"`
+	RunID          string `json:"run_id"`
+	TaskToolUseID  string `json:"tool_use_id"`
+	ParentTaskID   string `json:"parent_task_id"`
+	Description    string `json:"description"`
+	TaskType       string `json:"task_type"`
+	IsBackgrounded bool   `json:"is_backgrounded"`
+	Status         string `json:"status"`
+	Summary        string `json:"summary"`
 }
 
 // toolResultMeta tells, among others, why a call did not run.
@@ -115,12 +130,14 @@ type controlRequest struct {
 
 // decoder turns stdout lines into events. Claude reports its session on
 // every turn; the decoder passes it on once. It remembers the tool kinds of
-// open calls, as a result does not name its tool, and the process's
-// cumulative cost, as a result without per-turn usage reports only that.
+// open calls, as a result does not name its tool, the process's cumulative
+// cost, as a result without per-turn usage reports only that, and the
+// background tasks, as their later events lack most fields.
 type decoder struct {
 	sessionID         string
 	toolKinds         map[string]domain.ToolKind
 	previousTotalCost float64
+	tasks             map[string]domain.Task
 }
 
 // decode returns the line's events and, for a control request nobody else
@@ -136,10 +153,18 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 	}
 	switch parsed.Type {
 	case "system":
-		if parsed.Subtype == "init" && parsed.SessionID != decoder.sessionID {
-			decoder.sessionID = parsed.SessionID
-			model := strings.TrimPrefix(parsed.Model, "claude-")
-			return []domain.AgentEvent{domain.SessionStarted{SessionID: parsed.SessionID, Model: model}}, nil, nil
+		switch parsed.Subtype {
+		case "init":
+			return decoder.turnBegan(parsed), nil, nil
+		case "task_started", "task_notification":
+			var fields taskFields
+			if err := json.Unmarshal(line, &fields); err != nil {
+				return nil, nil, fmt.Errorf("unreadable agent task: %w", err)
+			}
+			if parsed.Subtype == "task_started" {
+				return decoder.taskStarted(fields), nil, nil
+			}
+			return decoder.taskEnded(fields), nil, nil
 		}
 	case "stream_event":
 		return deltaEvents(parsed.Event), nil, nil
@@ -159,6 +184,9 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 		}
 		return events, nil, nil
 	case "user":
+		if parsed.IsReplay && parsed.ParentToolUseID == nil {
+			return []domain.AgentEvent{domain.MessageTaken{}}, nil, nil
+		}
 		blocks, err := contentBlocks(parsed.Message)
 		if err != nil {
 			return nil, nil, err
@@ -204,6 +232,87 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 		return nil, controlError(parsed.RequestID, "unsupported control request "+subtype), nil
 	}
 	return nil, nil, nil
+}
+
+// turnBegan reads the init event claude sends at the start of every turn.
+func (decoder *decoder) turnBegan(init envelope) []domain.AgentEvent {
+	var events []domain.AgentEvent
+	if init.SessionID != decoder.sessionID {
+		decoder.sessionID = init.SessionID
+		model := strings.TrimPrefix(init.Model, "claude-")
+		events = append(events, domain.SessionStarted{SessionID: init.SessionID, Model: model})
+	}
+	return append(events, domain.TurnBegan{})
+}
+
+// taskStarted reports background tasks only; a foreground subagent or
+// command shows as its tool call already, and staying unknown, its
+// notification is ignored; so are kinds of tasks the chat does not know.
+// A task that starts again under its ID, with a new run ID, is resumed.
+func (decoder *decoder) taskStarted(fields taskFields) []domain.AgentEvent {
+	kind := taskKind(fields.TaskType)
+	if !fields.IsBackgrounded || kind == "" {
+		return nil
+	}
+	task := decoder.tasks[fields.TaskID]
+	task.ID = fields.TaskID
+	task.RunID = fields.RunID
+	task.Kind = kind
+	task.Status = domain.TaskRunning
+	task.Report = ""
+	if fields.TaskToolUseID != "" {
+		task.ToolUseID = fields.TaskToolUseID
+	}
+	if fields.ParentTaskID != "" {
+		task.ParentID = fields.ParentTaskID
+	}
+	if fields.Description != "" {
+		task.Description = fields.Description
+	}
+	if decoder.tasks == nil {
+		decoder.tasks = map[string]domain.Task{}
+	}
+	decoder.tasks[task.ID] = task
+	return []domain.AgentEvent{domain.TaskChanged{Task: task}}
+}
+
+// taskEnded reads the notification that ends a run. Claude sends a
+// task_updated with the end status just before it, which the decoder
+// ignores so a run ends once. A notification for a task not seen to start
+// in the background is ignored: a foreground task, or one lacking kind and
+// description.
+func (decoder *decoder) taskEnded(fields taskFields) []domain.AgentEvent {
+	task, known := decoder.tasks[fields.TaskID]
+	if !known || !task.Running() || (fields.RunID != "" && fields.RunID != task.RunID) {
+		return nil
+	}
+	task.Status = taskStatus(fields.Status)
+	// A stopped task's summary is only its description.
+	if task.Kind == domain.TaskSubagent && task.Status != domain.TaskStopped {
+		task.Report = fields.Summary
+	}
+	decoder.tasks[task.ID] = task
+	return []domain.AgentEvent{domain.TaskChanged{Task: task}}
+}
+
+func taskKind(taskType string) domain.TaskKind {
+	switch taskType {
+	case "local_agent":
+		return domain.TaskSubagent
+	case "local_bash":
+		return domain.TaskCommand
+	}
+	return ""
+}
+
+func taskStatus(status string) domain.TaskStatus {
+	switch status {
+	case "completed":
+		return domain.TaskCompleted
+	case "stopped", "killed":
+		return domain.TaskStopped
+	}
+	return domain.TaskFailed
 }
 
 func (decoder *decoder) turnCost(result envelope) float64 {

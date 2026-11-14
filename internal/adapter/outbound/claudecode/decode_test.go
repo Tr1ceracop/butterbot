@@ -339,3 +339,149 @@ func TestDecodeSubagentResults(t *testing.T) {
 		t.Errorf("without handback %+v", run)
 	}
 }
+
+func TestDecodeTurnsAndMessagesTaken(t *testing.T) {
+	for _, testCase := range []struct {
+		fixture string
+		want    string
+	}{
+		{"turns.jsonl", "began ended began ended"},
+		{"background.jsonl", "began ended began ended began ended began ended"},
+		// The second turn reacts to the finished subagent, unasked.
+		{"background_race.jsonl", "began taken ended began ended began taken ended"},
+	} {
+		t.Run(testCase.fixture, func(t *testing.T) {
+			events, _ := decodeFixture(t, testCase.fixture)
+			var sequence []string
+			for _, event := range events {
+				switch event.(type) {
+				case domain.TurnBegan:
+					sequence = append(sequence, "began")
+				case domain.MessageTaken:
+					sequence = append(sequence, "taken")
+				case domain.TurnEnded:
+					sequence = append(sequence, "ended")
+				}
+			}
+			if got := strings.Join(sequence, " "); got != testCase.want {
+				t.Errorf("got  %s\nwant %s", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestDecodeReplayedMessageIsOnlyTaken(t *testing.T) {
+	var decoder decoder
+	events, _, err := decoder.decode([]byte(`{"type":"user","message":{"role":"user","content":[{"type":"text","text":"hi"}]},"parent_tool_use_id":null,"isReplay":true}`))
+	if err != nil || !reflect.DeepEqual(events, []domain.AgentEvent{domain.MessageTaken{}}) {
+		t.Errorf("events %+v, err %v", events, err)
+	}
+}
+
+func TestDecodeSessionStartsBeforeFirstTurn(t *testing.T) {
+	events, _ := decodeFixture(t, "background.jsonl")
+	if _, isSession := events[0].(domain.SessionStarted); !isSession {
+		t.Errorf("first event %T", events[0])
+	}
+	if _, isTurn := events[1].(domain.TurnBegan); !isTurn {
+		t.Errorf("second event %T", events[1])
+	}
+}
+
+func tasksOf(events []domain.AgentEvent) []domain.Task {
+	var tasks []domain.Task
+	for _, changed := range eventsOf[domain.TaskChanged](events) {
+		tasks = append(tasks, changed.Task)
+	}
+	return tasks
+}
+
+func TestDecodeBackgroundTasks(t *testing.T) {
+	events, _ := decodeFixture(t, "background.jsonl")
+	tasks := tasksOf(events)
+
+	subagent := domain.Task{
+		ID: "a9264c69aa8bdddaf", RunID: "0mwgwmxrj-209b582d", ToolUseID: "toolu_01GM4HpxaQBtDGE8v5RzxsHx",
+		Kind: domain.TaskSubagent, Status: domain.TaskRunning, Description: "Sleep then write bg1 file",
+	}
+	command := domain.Task{
+		ID: "bj3efdqo1", RunID: "0mwgwn4pz-5a909b07", ToolUseID: "toolu_01CXMqYJZKi4YikcVW9idEzv", ParentID: "a9264c69aa8bdddaf",
+		Kind: domain.TaskCommand, Status: domain.TaskRunning, Description: "Wait 25 seconds in background then write bg1.txt",
+	}
+	monitor := domain.Task{
+		ID: "bqnopr4mk", RunID: "0mwgwn6w3-2eb99536", ToolUseID: "toolu_012p8VJkqNcsURJCtKGizFjr", ParentID: "a9264c69aa8bdddaf",
+		Kind: domain.TaskCommand, Status: domain.TaskRunning, Description: "Wait for bg1.txt to be created",
+	}
+	subagentDone := subagent
+	subagentDone.Status = domain.TaskCompleted
+	commandDone := command
+	commandDone.Status = domain.TaskCompleted
+	resumed := subagent
+	resumed.RunID = "0mwgwno17-8f62f97c"
+	monitorDone := monitor
+	monitorDone.Status = domain.TaskCompleted
+	resumedDone := resumed
+	resumedDone.Status = domain.TaskCompleted
+
+	want := []domain.Task{subagent, command, monitor, subagentDone, commandDone, resumed, monitorDone, resumedDone}
+	if len(tasks) != len(want) {
+		t.Fatalf("got %d tasks: %+v", len(tasks), tasks)
+	}
+	for index := range want {
+		got := tasks[index]
+		if want[index].Status == domain.TaskCompleted && want[index].Kind == domain.TaskSubagent {
+			if got.Report == "" {
+				t.Errorf("task %d: finished subagent without report", index)
+			}
+			got.Report = ""
+		}
+		if got != want[index] {
+			t.Errorf("task %d\n got %+v\nwant %+v", index, got, want[index])
+		}
+	}
+	if !strings.HasPrefix(tasks[3].Report, "The foreground `sleep 25` was blocked") || !strings.HasPrefix(tasks[7].Report, "finished") {
+		t.Errorf("reports %q, %q", tasks[3].Report, tasks[7].Report)
+	}
+}
+
+func TestDecodeStoppedTasks(t *testing.T) {
+	for _, testCase := range []struct {
+		fixture string
+		want    []domain.TaskStatus
+	}{
+		{"background_interrupt.jsonl", []domain.TaskStatus{domain.TaskRunning, domain.TaskStopped}},
+		// The subagent ends and leaves its command running until claude exits.
+		{"background_close.jsonl", []domain.TaskStatus{domain.TaskRunning, domain.TaskRunning, domain.TaskCompleted, domain.TaskStopped}},
+	} {
+		t.Run(testCase.fixture, func(t *testing.T) {
+			events, _ := decodeFixture(t, testCase.fixture)
+			var statuses []domain.TaskStatus
+			for _, task := range tasksOf(events) {
+				statuses = append(statuses, task.Status)
+				if task.Status == domain.TaskStopped && task.Report != "" {
+					t.Errorf("stopped task with report %q", task.Report)
+				}
+			}
+			if !reflect.DeepEqual(statuses, testCase.want) {
+				t.Errorf("statuses %v, want %v", statuses, testCase.want)
+			}
+		})
+	}
+}
+
+func TestDecodeIgnoresForegroundTasks(t *testing.T) {
+	for _, fixture := range []string{"subagent_edits.jsonl", "interrupt.jsonl", "subagents.jsonl", "tools.jsonl"} {
+		events, _ := decodeFixture(t, fixture)
+		if tasks := tasksOf(events); len(tasks) != 0 {
+			t.Errorf("%s: tasks %+v", fixture, tasks)
+		}
+	}
+}
+
+func TestDecodeTaskEndsOnce(t *testing.T) {
+	events, _ := decodeFixture(t, "background_edits.jsonl")
+	tasks := tasksOf(events)
+	if len(tasks) != 2 || tasks[1].Status != domain.TaskCompleted || tasks[1].Report != "finished" {
+		t.Errorf("tasks %+v", tasks)
+	}
+}

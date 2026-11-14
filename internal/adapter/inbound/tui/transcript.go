@@ -31,6 +31,7 @@ const (
 	replyItem
 	groupItem
 	turnItem
+	betweenItem
 	warningItem
 )
 
@@ -40,6 +41,7 @@ type item struct {
 	comments []domain.ReviewComment
 	group    *toolGroup
 	turn     domain.Turn
+	between  domain.ChangesBetweenTurns
 
 	// rendered caches the item at renderedWidth; zero width means stale.
 	// Copies of the model share it through the items slice, which is safe
@@ -56,6 +58,10 @@ type transcript struct {
 	items []item
 	// calls finds a call's group by its id, for results and subagent calls.
 	calls map[string]*toolCall
+	// tasks holds each task's last state by its id; taskOfCall finds a
+	// task by the call that started it, which a resumed run may change.
+	tasks      map[string]*domain.Task
+	taskOfCall map[string]string
 	// rootDir is cut from paths, which tools report absolute.
 	rootDir string
 }
@@ -82,7 +88,35 @@ func (transcript *transcript) add(entry domain.ChatEntry) {
 			transcript.stopOpenCalls()
 		}
 		transcript.items = append(transcript.items, item{kind: turnItem, turn: entry.Turn})
+	case domain.ChangesBetweenTurns:
+		transcript.items = append(transcript.items, item{kind: betweenItem, between: entry})
+	case domain.TaskUpdated:
+		transcript.updateTask(entry.Task)
 	}
+}
+
+func (transcript *transcript) updateTask(task domain.Task) {
+	if transcript.tasks == nil {
+		transcript.tasks, transcript.taskOfCall = map[string]*domain.Task{}, map[string]string{}
+	}
+	transcript.tasks[task.ID] = &task
+	if task.ToolUseID != "" {
+		transcript.taskOfCall[task.ToolUseID] = task.ID
+	}
+	for callID, taskID := range transcript.taskOfCall {
+		if call, known := transcript.calls[callID]; known && taskID == task.ID {
+			call.task = &task
+			transcript.invalidate(call)
+		}
+	}
+}
+
+func (transcript *transcript) taskStartedBy(callID string) *domain.Task {
+	taskID, known := transcript.taskOfCall[callID]
+	if !known {
+		return nil
+	}
+	return transcript.tasks[taskID]
 }
 
 // addCall puts a call into the group the transcript ends with, or a new
@@ -92,7 +126,7 @@ func (transcript *transcript) addCall(called domain.ToolCalled) {
 	if transcript.calls == nil {
 		transcript.calls = map[string]*toolCall{}
 	}
-	call := &toolCall{called: called}
+	call := &toolCall{called: called, task: transcript.taskStartedBy(called.ID)}
 	if called.ParentToolUseID != "" {
 		parent, known := transcript.calls[called.ParentToolUseID]
 		if !known {
@@ -118,15 +152,46 @@ func (transcript *transcript) invalidate(call *toolCall) {
 	transcript.items[call.itemIndex].renderedWidth = 0
 }
 
-// stopOpenCalls marks calls without a result as interrupted: their turn
-// ended, or the agent that ran them is gone.
+// stopOpenCalls marks calls without a result as interrupted when their
+// turn ended; calls of a task that still runs go on.
 func (transcript *transcript) stopOpenCalls() {
+	for _, call := range transcript.calls {
+		if call.finished == nil && !call.stopped && !transcript.inRunningTask(call) {
+			call.stopped = true
+			transcript.invalidate(call)
+		}
+	}
+}
+
+// stopAll ends every open call and running task: the agent that ran them
+// is gone.
+func (transcript *transcript) stopAll() {
+	for _, task := range transcript.tasks {
+		if task.Running() {
+			stopped := *task
+			stopped.Status = domain.TaskStopped
+			transcript.updateTask(stopped)
+		}
+	}
 	for _, call := range transcript.calls {
 		if call.finished == nil && !call.stopped {
 			call.stopped = true
 			transcript.invalidate(call)
 		}
 	}
+}
+
+// inRunningTask tells whether the call, or a call it was made under,
+// started a running task.
+func (transcript *transcript) inRunningTask(call *toolCall) bool {
+	visited := map[*toolCall]bool{}
+	for current := call; current != nil && !visited[current]; current = transcript.calls[current.called.ParentToolUseID] {
+		if current.taskRunning() {
+			return true
+		}
+		visited[current] = true
+	}
+	return false
 }
 
 // running tells whether a call still runs somewhere, so the spinner must turn.
@@ -187,6 +252,8 @@ func (transcript *transcript) renderItem(item item, width int, spinnerFrame stri
 		return renderGroup(item.group, width, spinnerFrame, marked)
 	case turnItem:
 		return renderTurnSeparator(item.turn, width)
+	case betweenItem:
+		return renderBetweenSeparator(item.between, width)
 	case warningItem:
 		return warningStyle.Render(wrap.Render("! " + item.text))
 	}
@@ -195,10 +262,12 @@ func (transcript *transcript) renderItem(item item, width int, spinnerFrame stri
 
 func renderTurnSeparator(turn domain.Turn, width int) string {
 	style := dimStyle
-	label := fmt.Sprintf(" turn %d · %s", turn.Index, turn.Duration.Round(100*time.Millisecond))
-	if stats := turn.Stats; stats != nil && stats.FilesChanged > 0 {
-		label += fmt.Sprintf(" · %d %s +%d −%d", stats.FilesChanged, plural(stats.FilesChanged, "file", "files"), stats.LinesAdded, stats.LinesRemoved)
+	label := fmt.Sprintf(" turn %d", turn.Index)
+	if turn.ByAgent {
+		label += " · started by agent"
 	}
+	label += " · " + turn.Duration.Round(100*time.Millisecond).String()
+	label += statsLabel(turn.Stats)
 	switch {
 	case turn.CostUSD >= 0.01:
 		label += fmt.Sprintf(" · $%.2f", turn.CostUSD)
@@ -212,6 +281,23 @@ func renderTurnSeparator(turn domain.Turn, width int) string {
 	}
 	fill := max(width-lipgloss.Width(label)-2, 0)
 	return style.Render("──" + label + strings.Repeat("─", fill))
+}
+
+func renderBetweenSeparator(between domain.ChangesBetweenTurns, width int) string {
+	label := fmt.Sprintf(" between turns %d and %d", between.AfterTurn, between.AfterTurn+1)
+	if between.Background {
+		label = fmt.Sprintf(" background work after turn %d", between.AfterTurn)
+	}
+	label += statsLabel(between.Stats) + " "
+	fill := max(width-lipgloss.Width(label)-2, 0)
+	return dimStyle.Render("──" + label + strings.Repeat("─", fill))
+}
+
+func statsLabel(stats *domain.TurnStats) string {
+	if stats == nil || stats.FilesChanged == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" · %d %s +%d −%d", stats.FilesChanged, plural(stats.FilesChanged, "file", "files"), stats.LinesAdded, stats.LinesRemoved)
 }
 
 func renderCommentCard(comment domain.ReviewComment, width int) string {

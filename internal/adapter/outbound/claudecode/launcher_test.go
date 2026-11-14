@@ -10,7 +10,7 @@ import (
 func TestLaunchFlags(t *testing.T) {
 	base := []string{
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-		"--include-partial-messages",
+		"--include-partial-messages", "--replay-user-messages",
 	}
 	for _, testCase := range []struct {
 		name   string

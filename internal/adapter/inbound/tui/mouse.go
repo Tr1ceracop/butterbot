@@ -129,7 +129,7 @@ func (chatModel *model) click(column, row int) {
 }
 
 // clickItem opens the Tools tab on a group's first call, or the Changes
-// tab on a turn.
+// tab on a turn or the changes between turns.
 func (chatModel *model) clickItem(itemIndex int) {
 	if itemIndex < 0 {
 		return
@@ -144,22 +144,25 @@ func (chatModel *model) clickItem(itemIndex int) {
 		chatModel.pane.selectedID = clicked.group.calls[0].called.ID
 	case turnItem:
 		chatModel.openPane(changesTab)
-		chatModel.showTurn(clicked.turn.Index)
+		chatModel.showTurn(clicked.turn.Index, false)
+	case betweenItem:
+		chatModel.openPane(changesTab)
+		chatModel.showTurn(clicked.between.AfterTurn, true)
 	default:
 		return
 	}
 	chatModel.layout(true)
 }
 
-func (chatModel *model) showTurn(turnIndex int) {
+func (chatModel *model) showTurn(turnIndex int, between bool) {
 	state := &chatModel.diffPane
 	if state.review.active() {
 		chatModel.notice = "finish or cancel the selection first"
 		return
 	}
 	turns := chatModel.chat.Turns()
-	latest := len(turns) > 0 && turns[len(turns)-1].Index == turnIndex
-	state.scope = changesScope{turn: turnIndex, latest: latest}
+	latest := !between && len(turns) > 0 && turns[len(turns)-1].Index == turnIndex
+	state.scope = changesScope{turn: turnIndex, latest: latest, between: between}
 	state.linesFocused = false
 	if state.branchStale {
 		chatModel.advanceBranch()

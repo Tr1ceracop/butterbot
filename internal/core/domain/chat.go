@@ -88,12 +88,32 @@ type TurnRecorded struct {
 	Turn Turn
 }
 
-func (UserText) chatEntry()           {}
-func (AgentReply) chatEntry()         {}
-func (ToolCalled) chatEntry()         {}
-func (ToolFinished) chatEntry()       {}
-func (PermissionAnswered) chatEntry() {}
-func (TurnRecorded) chatEntry()       {}
+// TaskUpdated logs a background task's new state.
+type TaskUpdated struct {
+	Task Task
+	At   time.Time
+}
+
+// ChangesBetweenTurns records changes made after turn AfterTurn ended and
+// before the next turn began, e.g. by a background subagent or by hand.
+type ChangesBetweenTurns struct {
+	AfterTurn int
+	// From is AfterTurn's After, To the next turn's Before.
+	From SnapshotSet
+	To   SnapshotSet
+	// Background is set when a background task ran in between.
+	Background bool
+	Stats      *TurnStats
+}
+
+func (UserText) chatEntry()            {}
+func (TaskUpdated) chatEntry()         {}
+func (ChangesBetweenTurns) chatEntry() {}
+func (AgentReply) chatEntry()          {}
+func (ToolCalled) chatEntry()          {}
+func (ToolFinished) chatEntry()        {}
+func (PermissionAnswered) chatEntry()  {}
+func (TurnRecorded) chatEntry()        {}
 
 const ToolOutputLimit = 64 << 10
 
@@ -159,7 +179,9 @@ func limitHunks(hunks []Hunk) ([]Hunk, bool) {
 
 type Turn struct {
 	// Index counts the session's turns from 1.
-	Index    int
+	Index int
+	// ByAgent marks a turn the agent started on its own, without a message.
+	ByAgent  bool
 	Status   TurnStatus
 	Result   string
 	CostUSD  float64
@@ -231,10 +253,16 @@ type SessionBound struct {
 	Model     string
 }
 
-// TurnStarted reports a message sent to the agent; the chat is busy until
-// its TurnRecorded entry.
+// TurnStarted reports a turn the agent took up, for a message or on its
+// own (ByAgent); the chat is busy until its TurnRecorded entry.
 type TurnStarted struct {
-	Index int
+	Index   int
+	ByAgent bool
+}
+
+// TasksChanged reports the background tasks running now, after a change.
+type TasksChanged struct {
+	Running []Task
 }
 
 type PermissionAsked struct {
@@ -255,6 +283,7 @@ func (ReplyStreamed) chatUpdate()    {}
 func (ThinkingStreamed) chatUpdate() {}
 func (SessionBound) chatUpdate()     {}
 func (TurnStarted) chatUpdate()      {}
+func (TasksChanged) chatUpdate()     {}
 func (PermissionAsked) chatUpdate()  {}
 func (ChatWarning) chatUpdate()      {}
 func (AgentStopped) chatUpdate()     {}

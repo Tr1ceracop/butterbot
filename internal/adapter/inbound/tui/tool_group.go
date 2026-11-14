@@ -28,12 +28,26 @@ type toolCall struct {
 	finished *domain.ToolFinished
 	// stopped marks a call left without result by an ended turn or agent.
 	stopped bool
+	// task is the background task the call started, nil for none.
+	task *domain.Task
 	// subagentCalls are the calls of the subagent this call started.
 	subagentCalls []*toolCall
 	itemIndex     int
 }
 
+// status follows the call's task once the call returned: the task goes on.
 func (call *toolCall) status() callStatus {
+	if call.task != nil && call.finished != nil {
+		switch call.task.Status {
+		case domain.TaskRunning:
+			return callRunning
+		case domain.TaskFailed:
+			return callFailed
+		case domain.TaskStopped:
+			return callInterrupted
+		}
+		return callDone
+	}
 	finished := call.finished
 	switch {
 	case finished == nil && call.stopped:
@@ -48,6 +62,10 @@ func (call *toolCall) status() callStatus {
 		return callFailed
 	}
 	return callDone
+}
+
+func (call *toolCall) taskRunning() bool {
+	return call.task != nil && call.task.Running()
 }
 
 func (call *toolCall) kind() domain.ToolKind {

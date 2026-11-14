@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -74,5 +75,14 @@ Please keep it short.
 	}
 	if got := RenderForAgent(nil, "just text"); got != "just text\n" {
 		t.Errorf("text only %q", got)
+	}
+}
+
+func TestRenderForAgentBetweenTurns(t *testing.T) {
+	comment, _ := NewReviewComment(reviewedFile, 3, "abc", 0, 0, "Why?")
+	comment.BetweenTurns = true
+	got := RenderForAgent([]ReviewComment{comment}, "")
+	if !strings.Contains(got, ` after_turn="3">`) || strings.Contains(got, ` turn="3"`) {
+		t.Errorf("rendered\n%s\nwant after_turn instead of turn", got)
 	}
 }

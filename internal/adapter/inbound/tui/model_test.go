@@ -31,8 +31,13 @@ type fakeChat struct {
 	diffs        map[int][]domain.RenderedDiff
 	diffErrors   map[int]error
 	diffRequests []int
-	hostViews    []string
-	reviews      [][]domain.ReviewComment
+	// between are the changes between turns; betweenDiffs holds their
+	// diffs by the turn they follow.
+	between         []domain.ChangesBetweenTurns
+	betweenDiffs    map[int][]domain.RenderedDiff
+	betweenRequests []int
+	hostViews       []string
+	reviews         [][]domain.ReviewComment
 }
 
 func (chat *fakeChat) RenderChange(_ context.Context, change domain.FileChange) (domain.RenderedDiff, error) {
@@ -46,6 +51,9 @@ func (chat *fakeChat) Capabilities() domain.AgentCapabilities {
 
 func (chat *fakeChat) History() []domain.ChatEntry { return chat.history }
 func (chat *fakeChat) Turns() []domain.Turn        { return chat.turns }
+func (chat *fakeChat) BetweenTurns() []domain.ChangesBetweenTurns {
+	return chat.between
+}
 func (chat *fakeChat) Send(_ context.Context, text string) error {
 	chat.sent = append(chat.sent, text)
 	return nil

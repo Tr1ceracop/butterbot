@@ -13,19 +13,29 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
 
-// changesScope picks the Changes tab's diff: the whole branch or one turn.
+// changesScope picks the Changes tab's diff: the whole branch, one turn,
+// or the changes after a turn, before the next (between).
 type changesScope struct {
 	branch bool
 	// latest shows the newest turn, also after another one is recorded.
-	latest bool
-	turn   int
+	latest  bool
+	turn    int
+	between bool
 }
 
 // diffKey names one load of a scope's diff. A turn's diff never changes;
 // the branch's does, so its loads are told apart by generation.
 type diffKey struct {
 	turn       int
+	between    bool
 	generation int
+}
+
+// diffStop is a diff the tab steps through: a turn's, or the changes
+// between it and the next.
+type diffStop struct {
+	turn    int
+	between bool
 }
 
 type loadedDiff struct {
@@ -84,6 +94,41 @@ func (chatModel model) shownTurn() int {
 	return scope.turn
 }
 
+// showsBetween tells whether the tab shows the changes after shownTurn,
+// before the next turn.
+func (chatModel model) showsBetween() bool {
+	scope := chatModel.diffPane.scope
+	return scope.between && !scope.branch && !scope.latest
+}
+
+func (chatModel model) shownScope() port.DiffScope {
+	return port.DiffScope{Turn: chatModel.shownTurn(), BetweenTurns: chatModel.showsBetween()}
+}
+
+// diffStops lists the turns and the changes between them in log order.
+func (chatModel model) diffStops() []diffStop {
+	var stops []diffStop
+	for _, turn := range chatModel.chat.Turns() {
+		stops = append(stops, diffStop{turn: turn.Index})
+	}
+	for _, between := range chatModel.chat.BetweenTurns() {
+		stops = append(stops, diffStop{turn: between.AfterTurn, between: true})
+	}
+	slices.SortStableFunc(stops, func(first, second diffStop) int {
+		if first.turn != second.turn {
+			return first.turn - second.turn
+		}
+		if first.between == second.between {
+			return 0
+		}
+		if second.between {
+			return -1
+		}
+		return 1
+	})
+	return stops
+}
+
 // diffKey is the load the tab shows; false when there is nothing to load,
 // and emptyReason then says why.
 func (chatModel model) diffKey() (diffKey, bool) {
@@ -94,7 +139,7 @@ func (chatModel model) diffKey() (diffKey, bool) {
 	if turnIndex == 0 || chatModel.emptyReason() != "" {
 		return diffKey{}, false
 	}
-	return diffKey{turn: turnIndex}, true
+	return diffKey{turn: turnIndex, between: chatModel.showsBetween()}, true
 }
 
 // emptyReason explains a turn scope that has no diff to load.
@@ -106,18 +151,36 @@ func (chatModel model) emptyReason() string {
 	if turnIndex == 0 {
 		return "No turns yet. t shows the branch."
 	}
+	if chatModel.showsBetween() {
+		betweens := chatModel.chat.BetweenTurns()
+		position := slices.IndexFunc(betweens, func(between domain.ChangesBetweenTurns) bool { return between.AfterTurn == turnIndex })
+		switch {
+		case position < 0:
+			return fmt.Sprintf("The changes after turn %d are unknown.", turnIndex)
+		case !overlap(betweens[position].From, betweens[position].To):
+			return fmt.Sprintf("The changes after turn %d have no snapshots.", turnIndex)
+		}
+		return ""
+	}
 	turns := chatModel.chat.Turns()
 	position := slices.IndexFunc(turns, func(turn domain.Turn) bool { return turn.Index == turnIndex })
 	if position < 0 {
 		return fmt.Sprintf("Turn %d is unknown.", turnIndex)
 	}
-	turn := turns[position]
-	for repo := range turn.After {
-		if _, recorded := turn.Before[repo]; recorded {
-			return ""
+	if !overlap(turns[position].Before, turns[position].After) {
+		return fmt.Sprintf("Turn %d has no snapshots: its changes are unknown.", turnIndex)
+	}
+	return ""
+}
+
+// overlap tells whether some repo has snapshots on both sides.
+func overlap(before, after domain.SnapshotSet) bool {
+	for repo := range after {
+		if _, recorded := before[repo]; recorded {
+			return true
 		}
 	}
-	return fmt.Sprintf("Turn %d has no snapshots: its changes are unknown.", turnIndex)
+	return false
 }
 
 func (chatModel model) shownDiff() *loadedDiff {
@@ -146,7 +209,7 @@ func (chatModel *model) requestDiff() tea.Cmd {
 
 func renderDiffCmd(ctx context.Context, chat port.ChatSession, key diffKey) tea.Cmd {
 	return func() tea.Msg {
-		diffs, err := chat.RenderDiff(ctx, port.DiffScope{Turn: key.turn}, port.DiffTarget{})
+		diffs, err := chat.RenderDiff(ctx, port.DiffScope{Turn: key.turn, BetweenTurns: key.between}, port.DiffTarget{})
 		return diffLoadedMsg{key: key, diffs: diffs, err: err}
 	}
 }
@@ -196,24 +259,27 @@ func (chatModel *model) toggleScope() {
 	}
 }
 
-// stepTurn moves to an earlier (delta < 0) or later turn; from the branch
-// it goes to the latest turn.
+// stepTurn moves to an earlier (delta < 0) or later turn, or the changes
+// between turns; from the branch it goes to the latest turn.
 func (chatModel *model) stepTurn(delta int) {
 	turns := chatModel.chat.Turns()
 	if len(turns) == 0 {
 		return
 	}
+	stops := chatModel.diffStops()
+	latestTurn := turns[len(turns)-1].Index
 	scope := &chatModel.diffPane.scope
-	position := len(turns) - 1
+	position := slices.Index(stops, diffStop{turn: latestTurn})
 	if !scope.branch {
-		current := chatModel.shownTurn()
-		if found := slices.IndexFunc(turns, func(turn domain.Turn) bool { return turn.Index == current }); found >= 0 {
-			position = max(min(found+delta, len(turns)-1), 0)
+		current := diffStop{turn: chatModel.shownTurn(), between: chatModel.showsBetween()}
+		if found := slices.Index(stops, current); found >= 0 {
+			position = max(min(found+delta, len(stops)-1), 0)
 		}
 	}
+	stop := stops[position]
 	scope.branch = false
-	scope.turn = turns[position].Index
-	scope.latest = position == len(turns)-1
+	scope.turn, scope.between = stop.turn, stop.between
+	scope.latest = !stop.between && stop.turn == latestTurn
 }
 
 func (chatModel model) scopeLabel() string {
@@ -223,6 +289,9 @@ func (chatModel model) scopeLabel() string {
 	turnIndex := chatModel.shownTurn()
 	if turnIndex == 0 {
 		return "no turns"
+	}
+	if chatModel.showsBetween() {
+		return fmt.Sprintf("between turns %d and %d", turnIndex, turnIndex+1)
 	}
 	turns := chatModel.chat.Turns()
 	return fmt.Sprintf("turn %d of %d", turnIndex, turns[len(turns)-1].Index)
@@ -339,7 +408,7 @@ func (chatModel *model) syncChanges() {
 	state.listOffset = max(min(offset, len(rows)-listHeight), 0)
 
 	diffRows := chatModel.shownRows()
-	cursorFor := fmt.Sprintf("%s/%s@%d", file.Repo, file.Path(), chatModel.shownTurn())
+	cursorFor := fmt.Sprintf("%s/%s@%d/%v", file.Repo, file.Path(), chatModel.shownTurn(), chatModel.showsBetween())
 	if state.cursorFor != cursorFor {
 		state.cursorFor, state.cursor, state.diffOffset = cursorFor, firstChange(diffRows, file), 0
 		state.review = reviewState{}
@@ -495,7 +564,10 @@ func (chatModel model) changesLines(width, height int) []string {
 		return styledBlock("diff: "+loaded.err.Error(), width, errorStyle)
 	case len(loaded.diffs) == 0:
 		message := "No changes on the branch."
-		if turnIndex := chatModel.shownTurn(); turnIndex > 0 {
+		switch turnIndex := chatModel.shownTurn(); {
+		case chatModel.showsBetween():
+			message = fmt.Sprintf("Nothing changed between turns %d and %d.", turnIndex, turnIndex+1)
+		case turnIndex > 0:
 			message = fmt.Sprintf("Turn %d changed no files.", turnIndex)
 		}
 		return []string{dimStyle.Render(message)}
