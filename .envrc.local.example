@@ -1,0 +1,10 @@
+# Secrets for the MCP servers in .mcp.json.
+#
+# Setup:
+#   1. cp .envrc.local.example .envrc.local   (git-ignored)
+#   2. Create a Forgejo access token at
+#      https://git.tr1ceracop.de/user/settings/applications
+#      Scopes: read/write:repository, read/write:issue, read:user.
+#   3. Paste it below and run `direnv allow`.
+
+export FORGEJO_ACCESS_TOKEN="...replace_me..."

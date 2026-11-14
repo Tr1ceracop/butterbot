@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "forgejo": {
+      "command": "forgejo-mcp",
+      "args": [
+        "-t",
+        "stdio",
+        "-url",
+        "https://git.tr1ceracop.de"
+      ],
+      "env": {
+        "FORGEJO_ACCESS_TOKEN": "${FORGEJO_ACCESS_TOKEN}"
+      }
+    }
+  }
+}

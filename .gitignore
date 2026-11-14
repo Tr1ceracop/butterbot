@@ -1,2 +1,4 @@
 /result
 /butterbot
+.direnv/*
+.envrc.local
