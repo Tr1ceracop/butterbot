@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"bufio"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -94,8 +95,11 @@ func TestDecodeTwoTurnsWithTools(t *testing.T) {
 	if len(turns) != 2 || turns[0].Status != domain.TurnSucceeded || turns[1].Status != domain.TurnSucceeded {
 		t.Errorf("turns %+v", turns)
 	}
-	if turns[1].CostUSD <= 0 || turns[1].Duration <= 0 {
-		t.Errorf("turn without cost or duration: %+v", turns[1])
+	if !closeTo(turns[0].CostUSD, 0.00497245) || !closeTo(turns[1].CostUSD, 0.00073043) {
+		t.Errorf("turn costs %v, %v", turns[0].CostUSD, turns[1].CostUSD)
+	}
+	if turns[1].Duration <= 0 {
+		t.Errorf("turn without duration: %+v", turns[1])
 	}
 	if len(replies) != 0 {
 		t.Errorf("unexpected replies %v", replies)
@@ -257,6 +261,31 @@ func TestPatchHunksMarkMissingNewline(t *testing.T) {
 	}
 	if created := createdHunks("x"); len(created) != 1 || !created[0].Lines[0].NoNewlineAtEnd {
 		t.Errorf("created %+v", created)
+	}
+}
+
+func closeTo(actual, expected float64) bool {
+	return math.Abs(actual-expected) < 1e-9
+}
+
+func TestDecodeTurnCostWithoutUsageDiffsTotals(t *testing.T) {
+	var decoder decoder
+	var costs []float64
+	for _, total := range []string{"0.004", "0.0065", "0.001"} {
+		events, _, err := decoder.decode([]byte(`{"type":"result","subtype":"success","total_cost_usd":` + total + `}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		costs = append(costs, events[0].(domain.TurnEnded).CostUSD)
+	}
+	if !closeTo(costs[0], 0.004) || !closeTo(costs[1], 0.0025) || !closeTo(costs[2], 0.001) {
+		t.Errorf("costs %v", costs)
+	}
+
+	events, _ := decodeFixture(t, "subagents.jsonl")
+	turns := eventsOf[domain.TurnEnded](events)
+	if len(turns) != 1 || !closeTo(turns[0].CostUSD, 0.011869155) {
+		t.Errorf("subagents turns %+v", turns)
 	}
 }
 

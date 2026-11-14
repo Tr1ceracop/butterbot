@@ -13,19 +13,21 @@ import (
 )
 
 type envelope struct {
-	Type            string          `json:"type"`
-	Subtype         string          `json:"subtype"`
-	SessionID       string          `json:"session_id"`
-	Model           string          `json:"model"`
-	ParentToolUseID *string         `json:"parent_tool_use_id"`
-	Message         *message        `json:"message"`
-	Event           *streamEvent    `json:"event"`
-	IsError         bool            `json:"is_error"`
-	Result          string          `json:"result"`
-	TotalCostUSD    float64         `json:"total_cost_usd"`
-	DurationMS      int64           `json:"duration_ms"`
-	RequestID       string          `json:"request_id"`
-	Request         *controlRequest `json:"request"`
+	Type            string       `json:"type"`
+	Subtype         string       `json:"subtype"`
+	SessionID       string       `json:"session_id"`
+	Model           string       `json:"model"`
+	ParentToolUseID *string      `json:"parent_tool_use_id"`
+	Message         *message     `json:"message"`
+	Event           *streamEvent `json:"event"`
+	IsError         bool         `json:"is_error"`
+	Result          string       `json:"result"`
+	TotalCostUSD    float64      `json:"total_cost_usd"`
+	// UsageSinceLastResult is keyed by model.
+	UsageSinceLastResult map[string]modelUsage `json:"model_usage_since_last_result"`
+	DurationMS           int64                 `json:"duration_ms"`
+	RequestID            string                `json:"request_id"`
+	Request              *controlRequest       `json:"request"`
 	// ToolUseResult is an object or, for errors, a string.
 	ToolUseResult  json.RawMessage  `json:"tool_use_result"`
 	ToolResultMeta []toolResultMeta `json:"tool_result_meta"`
@@ -99,6 +101,10 @@ type streamEvent struct {
 	} `json:"delta"`
 }
 
+type modelUsage struct {
+	CostUSD float64 `json:"costUSD"`
+}
+
 type controlRequest struct {
 	Subtype     string         `json:"subtype"`
 	ToolName    string         `json:"tool_name"`
@@ -109,10 +115,12 @@ type controlRequest struct {
 
 // decoder turns stdout lines into events. Claude reports its session on
 // every turn; the decoder passes it on once. It remembers the tool kinds of
-// open calls, as a result does not name its tool.
+// open calls, as a result does not name its tool, and the process's
+// cumulative cost, as a result without per-turn usage reports only that.
 type decoder struct {
-	sessionID string
-	toolKinds map[string]domain.ToolKind
+	sessionID         string
+	toolKinds         map[string]domain.ToolKind
+	previousTotalCost float64
 }
 
 // decode returns the line's events and, for a control request nobody else
@@ -175,7 +183,7 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 		return []domain.AgentEvent{domain.TurnEnded{
 			Status:   status,
 			Result:   parsed.Result,
-			CostUSD:  parsed.TotalCostUSD,
+			CostUSD:  decoder.turnCost(parsed),
 			Duration: time.Duration(parsed.DurationMS) * time.Millisecond,
 		}}, nil, nil
 	case "control_request":
@@ -196,6 +204,22 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 		return nil, controlError(parsed.RequestID, "unsupported control request "+subtype), nil
 	}
 	return nil, nil, nil
+}
+
+func (decoder *decoder) turnCost(result envelope) float64 {
+	previousTotal := decoder.previousTotalCost
+	decoder.previousTotalCost = result.TotalCostUSD
+	if result.UsageSinceLastResult != nil {
+		var cost float64
+		for _, usage := range result.UsageSinceLastResult {
+			cost += usage.CostUSD
+		}
+		return cost
+	}
+	if result.TotalCostUSD < previousTotal {
+		return result.TotalCostUSD
+	}
+	return result.TotalCostUSD - previousTotal
 }
 
 func deltaEvents(event *streamEvent) []domain.AgentEvent {
