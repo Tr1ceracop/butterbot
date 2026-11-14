@@ -38,7 +38,7 @@ func invoke(t *testing.T, terminal bool, args ...string) invocation {
 		result.settings = settings
 		result.opened = true
 		return chat, nil
-	}, "v1.2.3")
+	}, Build{Version: "v1.2.3"})
 	command.SetArgs(args)
 	command.SilenceErrors = true
 	result.err = command.ExecuteContext(context.Background())

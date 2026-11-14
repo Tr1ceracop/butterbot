@@ -18,8 +18,11 @@ import (
 // Version is set at link time: -ldflags "-X git.tr1ceracop.de/gitea_admin/butterbot/internal/app.Version=v1.2.3".
 var Version = "(dev)"
 
+// Commit is set at link time where the build has no .git for Go to stamp vcs.revision, as in nix build.
+var Commit = ""
+
 func Run(ctx context.Context) error {
-	return cli.New(openChat, Version).ExecuteContext(ctx)
+	return cli.New(openChat, cli.Build{Version: Version, Commit: Commit}).ExecuteContext(ctx)
 }
 
 // ExitCode passes on the exit status of a process butterbot ran.

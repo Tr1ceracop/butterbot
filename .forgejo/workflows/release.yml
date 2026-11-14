@@ -21,7 +21,7 @@ jobs:
     container:
       image: nixos/nix:2.35.4
     steps:
-      # actions/checkout needs node, which the nix image lacks; full history and tags for git describe.
+      # actions/checkout needs node, which the nix image lacks; full history and tags for the changelog.
       - name: Checkout
         run: |
           git init -q .
@@ -29,14 +29,20 @@ jobs:
           git fetch -q --tags origin
           git checkout -q --detach "refs/tags/$TAG"
           git log -1 --format='%H %s'
+      - name: Check VERSION
+        run: |
+          file_version=$(cat VERSION)
+          if [ "$TAG" != "v$file_version" ]; then
+            echo "tag $TAG does not match VERSION $file_version (expected v$file_version)" >&2
+            exit 1
+          fi
       - name: Test
         run: nix develop -c go test ./...
       - name: Build
         run: |
-          version=$(git describe --tags --always --dirty)
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=$arch nix develop -c go build -trimpath \
-              -ldflags "-s -w -X git.tr1ceracop.de/gitea_admin/butterbot/internal/app.Version=$version" \
+              -ldflags "-s -w -X git.tr1ceracop.de/gitea_admin/butterbot/internal/app.Version=$TAG" \
               -o "dist/butterbot-$TAG-linux-$arch" ./cmd/butterbot
           done
           "./dist/butterbot-$TAG-linux-amd64" --version

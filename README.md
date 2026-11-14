@@ -20,15 +20,30 @@ The flake also has `overlays.default` (adds `pkgs.butterbot`). butterbot needs
 
 ## Versions and releases
 
-`develop` holds ongoing work; `main` holds releases, tagged `vX.Y.Z`. Pushing a
-tag runs `.forgejo/workflows/release.yml`: tests, linux binaries (amd64, arm64)
-with the tag baked in, and a Forgejo release with the commits since the previous
-tag as changelog.
+`develop` holds ongoing work; `main` holds releases, tagged `vX.Y.Z`. The
+version lives in `VERSION` (one line, no `v`): the last release, `0.0.0` before
+the first one. Only a release commit changes it.
 
-`butterbot --version` prints the version, commit, date and Go version. Release
-binaries carry the tag; `nix build` carries the commit (`self.shortRev`, as
-flakes cannot run `git describe`); `go build`/`go install` fall back to the
-version Go stamps from git.
+`butterbot --version` prints the version, commit, date and Go version. `nix
+build` uses `v` + `VERSION` and passes the commit in, as flakes cannot see tags;
+builds after a release show that release plus their own commit. `go build`/`go install` fall
+back to the version Go stamps from git.
+
+Pushing a tag runs `.forgejo/workflows/release.yml`: it fails unless the tag is
+`v` + `VERSION`, then runs the tests, builds linux
+binaries (amd64, arm64) with the tag baked in, and publishes a Forgejo release
+with the commits since the previous tag as changelog.
+
+To release `X.Y.Z`:
+
+1. On `develop`, set `VERSION` to `X.Y.Z` and commit `release: vX.Y.Z`.
+2. Merge `develop` into `main` (merge commit), tag `vX.Y.Z` on `main`, push
+   `main` and the tag.
+3. Merge `main` back into `develop` (fast-forwards if `develop` did not move),
+   so the tag is reachable for `git describe`.
+
+Hotfixes branch from `main`, set `VERSION` to the patch release, merge into `main`, get tagged, and `main` is merged
+into `develop` (no cherry-picks).
 
 ## Usage
 

@@ -50,7 +50,7 @@ const examples = `  butterbot
   butterbot --dir ~/src/api --yolo
   butterbot --state /tmp/state --agent -- podman exec -i -w "$PWD" sandbox claude`
 
-func New(newChat ChatFactory, version string) *cobra.Command {
+func New(newChat ChatFactory, build Build) *cobra.Command {
 	var settings Settings
 	var newSession, yolo, agentCommand bool
 	command := &cobra.Command{
@@ -58,7 +58,7 @@ func New(newChat ChatFactory, version string) *cobra.Command {
 		Short:        "A terminal front end for coding agents",
 		Long:         longHelp,
 		Example:      examples,
-		Version:      buildVersionText(version),
+		Version:      buildVersionText(build),
 		SilenceUsage: true,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if dash := cmd.ArgsLenAtDash(); dash > 0 || dash < 0 && len(args) > 0 {

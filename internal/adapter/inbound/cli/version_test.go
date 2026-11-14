@@ -15,7 +15,7 @@ func TestVersionFlagPrintsTheLinkedVersion(t *testing.T) {
 	command := New(func(context.Context, Settings) (port.Chat, error) {
 		opened = true
 		return nil, nil
-	}, "v1.2.3")
+	}, Build{Version: "v1.2.3"})
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetArgs([]string{"--version"})
@@ -37,17 +37,20 @@ func TestVersionText(t *testing.T) {
 	for _, testCase := range []struct {
 		name    string
 		version string
+		commit  string
 		info    *debug.BuildInfo
 		want    string
 	}{
-		{"linked", "v1.2.3", stamped("(devel)", revision, timestamp),
+		{"linked", "v1.2.3", "", stamped("(devel)", revision, timestamp),
 			"butterbot v1.2.3\n  commit:  0123456789abcdef0123\n  date:    2026-11-14T10:00:00Z\n  go:      go1.26.7\n"},
-		{"go install", devVersion, stamped("v1.2.3"), "butterbot v1.2.3\n  go:      go1.26.7\n"},
-		{"go build", devVersion, stamped("(devel)", revision, modified),
+		{"go install", devVersion, "", stamped("v1.2.3"), "butterbot v1.2.3\n  go:      go1.26.7\n"},
+		{"go build", devVersion, "", stamped("(devel)", revision, modified),
 			"butterbot 0123456789ab-dirty\n  commit:  0123456789abcdef0123\n  go:      go1.26.7\n"},
-		{"no build info", devVersion, nil, "butterbot (dev)\n"},
+		{"nix build", "v0.1.0", "abcdef", stamped("(devel)"),
+			"butterbot v0.1.0\n  commit:  abcdef\n  go:      go1.26.7\n"},
+		{"no build info", devVersion, "", nil, "butterbot (dev)\n"},
 	} {
-		if got := versionText(testCase.version, testCase.info); got != testCase.want {
+		if got := versionText(Build{Version: testCase.version, Commit: testCase.commit}, testCase.info); got != testCase.want {
 			t.Errorf("%s: %q", testCase.name, got)
 		}
 	}
