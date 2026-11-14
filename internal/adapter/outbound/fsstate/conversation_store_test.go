@@ -287,3 +287,36 @@ func TestConversationStoreLoadTolerance(t *testing.T) {
 		}
 	})
 }
+
+func TestConversationStoreSessionsArePerWorkspace(t *testing.T) {
+	stateDir := t.TempDir()
+	firstLayout := Layout{Root: "/work/first", StateDir: stateDir}
+	secondLayout := Layout{Root: "/work/second", StateDir: stateDir}
+	if firstLayout.SessionsDir() == secondLayout.SessionsDir() {
+		t.Fatalf("both workspaces use %s", firstLayout.SessionsDir())
+	}
+	firstStore := NewConversationStore(firstLayout.SessionsDir())
+	secondStore := NewConversationStore(secondLayout.SessionsDir())
+	if err := firstStore.Append("first-session", domain.AgentReply{Text: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := secondStore.Append("second-session", domain.AgentReply{Text: "two"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "sessions", "flat-session.jsonl"), []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for store, want := range map[*ConversationStore][]string{
+		firstStore:  {"first-session"},
+		secondStore: {"second-session"},
+	} {
+		sessions, err := store.Sessions()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(sessions, want) {
+			t.Errorf("got %v, want %v", sessions, want)
+		}
+	}
+}

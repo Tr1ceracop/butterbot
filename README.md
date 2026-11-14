@@ -53,8 +53,10 @@ out, `--permission-prompt-tool stdio` or `--dangerously-skip-permissions`,
   the root, as Claude keys sessions by working directory. The workspace's repos
   are the root if it is a git repo, else the git repos directly below it: start
   once in the parent of several repos, and later runs find it from any of them.
-- **State.** `.butterbot/` (or `--state`) holds `sessions/<session>.jsonl` plus
-  a `.lock` and `snapshots/<repo>.git`. It contains a `.gitignore` of `*`, so it
+- **State.** `.butterbot/` (or `--state`) holds
+  `sessions/<workspace>/<session>.jsonl` plus a `.lock` and
+  `snapshots/<repo>.git`, where `<workspace>` is a hash of the root, so several
+  workspaces can share one `--state`. It contains a `.gitignore` of `*`, so it
   never shows in `git status`.
 - **Sessions.** Claude owns them. butterbot resumes the newest session no other
   butterbot holds (`flock` on `<session>.lock`); `--new` starts a fresh one. The

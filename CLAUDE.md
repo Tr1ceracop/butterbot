@@ -6,7 +6,7 @@ comments. It runs in any directory; meeseeks runs it against the agent in its sa
 
 Vocabulary: the *workspace* is the directory the agent runs in (its root) and
 the git repos it holds; the *state dir* is `.butterbot/` (or `--state`) with
-`sessions/` and `snapshots/`.
+`sessions/<workspace key>/` and `snapshots/` (shareable across workspaces).
 
 ## Architecture: hexagonal (ports & adapters)
 

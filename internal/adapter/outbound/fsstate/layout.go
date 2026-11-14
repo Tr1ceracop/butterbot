@@ -32,8 +32,13 @@ type Layout struct {
 	StateDir string
 }
 
-func (layout Layout) SessionsDir() string  { return filepath.Join(layout.StateDir, "sessions") }
 func (layout Layout) SnapshotsDir() string { return filepath.Join(layout.StateDir, "snapshots") }
+
+// SessionsDir is per workspace, so resuming the newest session never picks
+// up another workspace's session from a shared state directory.
+func (layout Layout) SessionsDir() string {
+	return filepath.Join(layout.StateDir, "sessions", layout.WorkspaceKey())
+}
 
 // WorkspaceKey names the workspace in a state directory that several
 // workspaces may share, e.g. ones whose repos have the same names.
