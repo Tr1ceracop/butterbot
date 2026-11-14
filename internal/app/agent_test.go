@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/claudestream"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/claudecode"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/fsstate"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/localprocess"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
@@ -29,7 +29,7 @@ func TestClaudeSessionEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	root := newRepo(t, filepath.Join(resolvedTempDir(t), "repo"), map[string]string{"README.md": "e2e\n"})
-	launcher := claudestream.NewLauncher(localprocess.Spawner{}, nil)
+	launcher := claudecode.NewLauncher(localprocess.Spawner{}, nil)
 	session, err := launcher.Launch(ctx, root, domain.AgentLaunch{
 		// The user's settings may default to a mode that would let the Bash
 		// call below run without asking.
@@ -115,7 +115,7 @@ func TestChatEndToEnd(t *testing.T) {
 	target := filepath.Join(root, "butterbot-chat-e2e.txt")
 	repoName := filepath.Base(root)
 
-	chat, err := newChat(layout, claudestream.NewLauncher(localprocess.Spawner{}, nil)).Open(ctx, port.ChatOptions{New: true, AgentArgs: []string{"--model", "haiku"}})
+	chat, err := newChat(layout, claudecode.NewLauncher(localprocess.Spawner{}, nil)).Open(ctx, port.ChatOptions{New: true, AgentArgs: []string{"--model", "haiku"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +126,7 @@ func TestChatEndToEnd(t *testing.T) {
 	var sessionID string
 	var turn domain.Turn
 	var toolResults []domain.ToolFinished
+	calledKinds := map[domain.ToolKind]bool{}
 	for turn.Index == 0 {
 		update, open := <-chat.Updates()
 		if !open {
@@ -144,6 +145,8 @@ func TestChatEndToEnd(t *testing.T) {
 				turn = entry.Turn
 			case domain.ToolFinished:
 				toolResults = append(toolResults, entry)
+			case domain.ToolCalled:
+				calledKinds[entry.Action.Kind] = true
 			}
 		case domain.ChatWarning:
 			t.Logf("warning: %s", update.Text)
@@ -160,12 +163,15 @@ func TestChatEndToEnd(t *testing.T) {
 		if result.Edit != nil && result.Edit.Created && result.Edit.Path == target {
 			wrote = true
 		}
-		if result.Bash != nil && strings.Contains(result.Bash.Stdout, "hello from butterbot") && result.Duration() > 0 {
+		if result.Command != nil && strings.Contains(result.Command.Stdout, "hello from butterbot") && result.Duration() > 0 {
 			ran = true
 		}
 	}
 	if !wrote || !ran {
 		t.Errorf("tool results without a created file or a timed command's stdout: %+v", toolResults)
+	}
+	if !calledKinds[domain.ToolWrite] || !calledKinds[domain.ToolCommand] {
+		t.Errorf("called kinds %v", calledKinds)
 	}
 	files, err := chat.Diff(ctx, port.DiffScope{Turn: turn.Index})
 	if err != nil {
@@ -203,12 +209,12 @@ func TestChatEndToEnd(t *testing.T) {
 	if err := chat.Close(); err != nil {
 		t.Fatal(err)
 	}
-	entries, err := fsstate.NewConversationStore(layout.SessionsDir()).Load(sessionID)
+	entries, err := fsstate.NewConversationStore(layout.SessionsDir(), nil).Load(sessionID)
 	if err != nil || len(domain.TurnsOf(entries)) != 2 {
 		t.Errorf("logged %d entries, turns %v, err %v", len(entries), domain.TurnsOf(entries), err)
 	}
 
-	resumed, err := newChat(layout, claudestream.NewLauncher(localprocess.Spawner{}, nil)).Open(ctx, port.ChatOptions{AgentArgs: []string{"--model", "haiku"}})
+	resumed, err := newChat(layout, claudecode.NewLauncher(localprocess.Spawner{}, nil)).Open(ctx, port.ChatOptions{AgentArgs: []string{"--model", "haiku"}})
 	if err != nil {
 		t.Fatal(err)
 	}

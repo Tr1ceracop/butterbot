@@ -105,7 +105,7 @@ func renderToolRow(row toolRow, rootDir string, width int, selected, expanded bo
 		indent = strings.Repeat("  ", row.depth) + fold
 	}
 	icon := statusIcon(call)
-	name := callName(call.called.Name)
+	name := callName(call)
 	stat := callStat(call)
 	room := width - lipgloss.Width(indent) - 2 - lipgloss.Width(stat) - 1
 	label := fmt.Sprintf("%-6s %s", name, callArgument(call, rootDir))
@@ -154,49 +154,42 @@ func statusWord(call *toolCall) string {
 }
 
 // callName shortens MCP tools to the tool's own name.
-func callName(toolName string) string {
-	if server, isMCP := mcpServer(toolName); isMCP {
-		return strings.TrimPrefix(toolName, "mcp__"+server+"__")
+func callName(call *toolCall) string {
+	if mcp, isMCP := call.mcpCall(); isMCP && mcp.Tool != "" {
+		return mcp.Tool
 	}
-	return toolName
+	return call.called.Name
 }
 
 // callArgument is what the list shows of a call's input.
 func callArgument(call *toolCall, rootDir string) string {
-	input := call.called.Input
-	text := func(key string) string {
-		value, _ := input[key].(string)
-		return value
-	}
-	switch call.called.Name {
-	case "Bash":
-		return firstLine(text("command"))
-	case "Read", "Edit", "MultiEdit", "Write":
-		return relativePath(text("file_path"), rootDir)
-	case "NotebookEdit":
-		return relativePath(text("notebook_path"), rootDir)
-	case "Grep", "Glob":
-		argument := text("pattern")
-		if path := text("path"); path != "" {
-			argument += " in " + relativePath(path, rootDir)
+	action := call.called.Action
+	switch {
+	case action.Kind == domain.ToolCommand && action.Command != nil:
+		return firstLine(action.Command.Command)
+	case action.Kind == domain.ToolRead, action.Kind == domain.ToolEdit, action.Kind == domain.ToolWrite:
+		return relativePath(action.Path, rootDir)
+	case action.Kind == domain.ToolSearch && action.Search != nil:
+		argument := action.Search.Pattern
+		if action.Path != "" {
+			argument += " in " + relativePath(action.Path, rootDir)
 		}
 		return argument
-	case "WebFetch":
-		return text("url")
-	case "WebSearch":
-		return text("query")
-	case "Agent", "Task":
-		return joinNonEmpty(" · ", text("subagent_type"), text("description"))
+	case action.Web != nil:
+		return joinNonEmpty(" ", action.Web.URL, action.Web.Query)
+	case action.Kind == domain.ToolSubagent:
+		subagent := call.subagentCall()
+		return joinNonEmpty(" · ", subagent.AgentType, subagent.Description)
 	}
 	firstText := ""
-	for _, key := range slices.Sorted(maps.Keys(input)) {
-		if value, isText := input[key].(string); isText && value != "" {
+	for _, key := range slices.Sorted(maps.Keys(call.called.Input)) {
+		if value, isText := call.called.Input[key].(string); isText && value != "" {
 			firstText = firstLine(value)
 			break
 		}
 	}
-	if server, isMCP := mcpServer(call.called.Name); isMCP {
-		return joinNonEmpty(" · ", server, firstText)
+	if mcp, isMCP := call.mcpCall(); isMCP {
+		return joinNonEmpty(" · ", mcp.Server, firstText)
 	}
 	return firstText
 }

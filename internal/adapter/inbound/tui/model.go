@@ -253,7 +253,7 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return chatModel, nil
 	case "esc":
-		if chatModel.busy {
+		if chatModel.busy && chatModel.canInterrupt() {
 			chatModel.report(chatModel.chat.Interrupt(chatModel.ctx))
 		}
 		return chatModel, nil
@@ -447,7 +447,7 @@ func (chatModel model) headerView() string {
 		left += " · " + chatModel.branch
 	}
 	if chatModel.agentModel != "" {
-		left += " · " + strings.TrimPrefix(chatModel.agentModel, "claude-")
+		left += " · " + chatModel.agentModel
 	}
 	state := chatModel.state()
 	if chatModel.busy && !chatModel.stopped {
@@ -488,10 +488,13 @@ func (chatModel model) statusView() string {
 	case chatModel.stopped:
 		keys = []string{"ctrl+c quit"}
 	case len(chatModel.permissions) > 0:
-		keys = []string{"y allow", "n deny", "esc interrupt"}
+		keys = []string{"y allow", "n deny"}
+		if chatModel.canInterrupt() {
+			keys = append(keys, "esc interrupt")
+		}
 	default:
 		keys = []string{"enter send", "shift+enter newline"}
-		if chatModel.busy {
+		if chatModel.busy && chatModel.canInterrupt() {
 			keys = append(keys, "esc interrupt")
 		}
 		if chatModel.pane.open {
@@ -542,7 +545,7 @@ func (chatModel model) paneKeys() []string {
 	call := chatModel.selectedCall()
 	if chatModel.pane.fullscreen {
 		keys := []string{"j/k select", "pgup/pgdown scroll"}
-		if call != nil && call.called.Name == "Bash" {
+		if call != nil && call.kind() == domain.ToolCommand {
 			keys = append(keys, "y copy")
 		}
 		return append(keys, "esc back")
@@ -552,11 +555,15 @@ func (chatModel model) paneKeys() []string {
 		if call.isSubagent() && len(call.subagentCalls) > 0 {
 			keys = append(keys, "l/h expand/collapse")
 		}
-		if call.called.Name == "Bash" {
+		if call.kind() == domain.ToolCommand {
 			keys = append(keys, "y copy")
 		}
 	}
 	return append(keys, "pgup/pgdown detail", "tab changes", "shift+tab input", "esc close")
+}
+
+func (chatModel model) canInterrupt() bool {
+	return chatModel.chat.Capabilities().Interrupt
 }
 
 func shortID(sessionID string) string {

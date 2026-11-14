@@ -14,6 +14,10 @@ type launchRecorder struct {
 	launch domain.AgentLaunch
 }
 
+func (recorder *launchRecorder) Capabilities() domain.AgentCapabilities {
+	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: true}
+}
+
 func (recorder *launchRecorder) Launch(_ context.Context, _ string, launch domain.AgentLaunch) (port.AgentSession, error) {
 	recorder.launch = launch
 	return &scriptedAgent{work: func() {}, events: make(chan domain.AgentEvent, 8)}, nil
@@ -34,7 +38,7 @@ func TestWorkspacesSharingStateResumeOnlyTheirOwnSessions(t *testing.T) {
 		if err := layout.Ensure(); err != nil {
 			t.Fatal(err)
 		}
-		if err := fsstate.NewConversationStore(layout.SessionsDir()).Append(sessionID, domain.AgentReply{Text: workspaceName}); err != nil {
+		if err := fsstate.NewConversationStore(layout.SessionsDir(), nil).Append(sessionID, domain.AgentReply{Text: workspaceName}); err != nil {
 			t.Fatal(err)
 		}
 		layouts[workspaceName] = layout

@@ -42,7 +42,7 @@ func (call *toolCall) status() callStatus {
 		return callRunning
 	case finished.NotRun == domain.NotRunDenied:
 		return callDenied
-	case finished.NotRun == domain.NotRunInterrupted, finished.Bash != nil && finished.Bash.Interrupted:
+	case finished.NotRun == domain.NotRunInterrupted, finished.Command != nil && finished.Command.Interrupted:
 		return callInterrupted
 	case finished.IsError:
 		return callFailed
@@ -50,8 +50,20 @@ func (call *toolCall) status() callStatus {
 	return callDone
 }
 
+func (call *toolCall) kind() domain.ToolKind {
+	return call.called.Action.Kind
+}
+
 func (call *toolCall) isSubagent() bool {
-	return call.called.Name == "Agent" || call.called.Name == "Task"
+	return call.kind() == domain.ToolSubagent
+}
+
+// mcpCall is the server and tool of an MCP call.
+func (call *toolCall) mcpCall() (domain.MCPCall, bool) {
+	if call.kind() != domain.ToolMCP || call.called.Action.MCP == nil {
+		return domain.MCPCall{}, false
+	}
+	return *call.called.Action.MCP, true
 }
 
 // subagentRunning also covers a background subagent, whose call returns at
@@ -65,7 +77,7 @@ func (call *toolCall) subagentRunning() bool {
 	})
 }
 
-// toolGroup is a run of tool calls between two pieces of Claude's text.
+// toolGroup is a run of tool calls between two pieces of the agent's text.
 type toolGroup struct {
 	calls []*toolCall
 }
@@ -113,25 +125,21 @@ func renderGroup(group *toolGroup, width int, spinnerFrame string, marked bool) 
 	return line + strings.Repeat(" ", gap) + hint
 }
 
-// callKind is how a group's summary counts a tool: "<verb> N <noun>".
-// Calls of one kind and of tools without a kind are counted per name.
-type callKind struct {
+// kindPhrase is how a group's summary counts a kind: "<verb> N <noun>".
+// Calls of other tools are counted per name.
+type kindPhrase struct {
 	verb, singular, plural string
 }
 
-var callKinds = map[string]callKind{
-	"Read":         {"read", "file", "files"},
-	"Edit":         {"edited", "file", "files"},
-	"MultiEdit":    {"edited", "file", "files"},
-	"NotebookEdit": {"edited", "file", "files"},
-	"Write":        {"wrote", "file", "files"},
-	"Bash":         {"ran", "command", "commands"},
-	"Grep":         {"searched", "pattern", "patterns"},
-	"Glob":         {"searched", "pattern", "patterns"},
-	"WebFetch":     {"fetched", "page", "pages"},
-	"WebSearch":    {"ran", "web search", "web searches"},
-	"Agent":        {"ran", "subagent", "subagents"},
-	"Task":         {"ran", "subagent", "subagents"},
+var kindPhrases = map[domain.ToolKind]kindPhrase{
+	domain.ToolRead:      {"read", "file", "files"},
+	domain.ToolEdit:      {"edited", "file", "files"},
+	domain.ToolWrite:     {"wrote", "file", "files"},
+	domain.ToolCommand:   {"ran", "command", "commands"},
+	domain.ToolSearch:    {"searched", "pattern", "patterns"},
+	domain.ToolFetch:     {"fetched", "page", "pages"},
+	domain.ToolWebSearch: {"ran", "web search", "web searches"},
+	domain.ToolSubagent:  {"ran", "subagent", "subagents"},
 }
 
 type tally struct {
@@ -144,7 +152,7 @@ type tally struct {
 func groupSummary(group *toolGroup) string {
 	var tallies []*tally
 	for _, call := range group.calls {
-		key := tallyKey(call.called.Name)
+		key := tallyKey(call)
 		index := slices.IndexFunc(tallies, func(existing *tally) bool { return existing.key == key })
 		if index < 0 {
 			tallies = append(tallies, &tally{key: key})
@@ -164,49 +172,39 @@ func groupSummary(group *toolGroup) string {
 	return strings.ToUpper(summary[:1]) + summary[1:]
 }
 
-func tallyKey(toolName string) string {
-	if server, isMCP := mcpServer(toolName); isMCP {
-		return "mcp:" + server
+func tallyKey(call *toolCall) string {
+	if mcp, isMCP := call.mcpCall(); isMCP {
+		return "mcp:" + mcp.Server
 	}
-	if kind, known := callKinds[toolName]; known {
-		return kind.verb + " " + kind.plural
+	if _, known := kindPhrases[call.kind()]; known {
+		return "kind:" + string(call.kind())
 	}
-	return "tool:" + toolName
-}
-
-// mcpServer reads the server from an MCP tool name, mcp__<server>__<tool>.
-func mcpServer(toolName string) (string, bool) {
-	rest, isMCP := strings.CutPrefix(toolName, "mcp__")
-	if !isMCP {
-		return "", false
-	}
-	server, _, _ := strings.Cut(rest, "__")
-	return server, server != ""
+	return "tool:" + call.called.Name
 }
 
 func tallyPhrase(counted *tally, nounsUsed map[string]bool) string {
 	count := len(counted.calls)
-	toolName := counted.calls[0].called.Name
-	if server, isMCP := mcpServer(toolName); isMCP {
-		return fmt.Sprintf("%d %s to %s", count, plural(count, "call", "calls"), server)
+	first := counted.calls[0]
+	if mcp, isMCP := first.mcpCall(); isMCP {
+		return fmt.Sprintf("%d %s to %s", count, plural(count, "call", "calls"), mcp.Server)
 	}
-	kind, known := callKinds[toolName]
+	phrase, known := kindPhrases[first.kind()]
 	if !known {
 		if count == 1 {
-			return "used " + toolName
+			return "used " + first.called.Name
 		}
-		return fmt.Sprintf("used %s %d times", toolName, count)
+		return fmt.Sprintf("used %s %d times", first.called.Name, count)
 	}
-	phrase := fmt.Sprintf("%s %d", kind.verb, count)
+	text := fmt.Sprintf("%s %d", phrase.verb, count)
 	// "Read 2 files, edited 1": a noun said once covers what follows.
-	if !nounsUsed[kind.singular] {
-		phrase += " " + plural(count, kind.singular, kind.plural)
-		nounsUsed[kind.singular] = true
+	if !nounsUsed[phrase.singular] {
+		text += " " + plural(count, phrase.singular, phrase.plural)
+		nounsUsed[phrase.singular] = true
 	}
-	if counted.calls[0].isSubagent() {
-		phrase += subagentDetail(counted.calls)
+	if first.isSubagent() {
+		text += subagentDetail(counted.calls)
 	}
-	return phrase
+	return text
 }
 
 // subagentDetail names the subagent types and, while some run, how many
@@ -216,7 +214,7 @@ func subagentDetail(calls []*toolCall) string {
 	runningCalls := 0
 	anyRunning := false
 	for _, call := range calls {
-		if subagentType, _ := call.called.Input["subagent_type"].(string); subagentType != "" && !slices.Contains(details, subagentType) {
+		if subagentType := call.subagentCall().AgentType; subagentType != "" && !slices.Contains(details, subagentType) {
 			details = append(details, subagentType)
 		}
 		if call.subagentRunning() {
@@ -231,6 +229,14 @@ func subagentDetail(calls []*toolCall) string {
 		return ""
 	}
 	return " (" + strings.Join(details, ", ") + ")"
+}
+
+// subagentCall is the subagent call's input; empty when the agent gave none.
+func (call *toolCall) subagentCall() domain.SubagentCall {
+	if call.called.Action.Subagent == nil {
+		return domain.SubagentCall{}
+	}
+	return *call.called.Action.Subagent
 }
 
 func plural(count int, singular, pluralForm string) string {

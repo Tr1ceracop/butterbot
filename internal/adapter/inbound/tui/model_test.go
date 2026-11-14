@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/claudecode"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
@@ -24,6 +25,8 @@ type fakeChat struct {
 	changes    []domain.FileChange
 	rendered   domain.RenderedDiff
 	renderErr  error
+	// cannotInterrupt takes the Interrupt capability away.
+	cannotInterrupt bool
 
 	diffs        map[int][]domain.RenderedDiff
 	diffErrors   map[int]error
@@ -35,6 +38,10 @@ type fakeChat struct {
 func (chat *fakeChat) RenderChange(_ context.Context, change domain.FileChange) (domain.RenderedDiff, error) {
 	chat.changes = append(chat.changes, change)
 	return chat.rendered, chat.renderErr
+}
+
+func (chat *fakeChat) Capabilities() domain.AgentCapabilities {
+	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: !chat.cannotInterrupt}
 }
 
 func (chat *fakeChat) History() []domain.ChatEntry { return chat.history }
@@ -135,7 +142,7 @@ func TestShowsTheConversation(t *testing.T) {
 		domain.SessionBound{SessionID: "23f19692-c2ab", Model: "haiku"},
 		domain.EntryAdded{Entry: domain.UserText{Text: "run the tests"}},
 		domain.TurnStarted{Index: 1},
-		domain.EntryAdded{Entry: domain.ToolCalled{ID: "t1", Name: "Bash", Input: map[string]any{"command": "go test /work/api/..."}}},
+		domain.EntryAdded{Entry: claudeCall("t1", "Bash", map[string]any{"command": "go test /work/api/..."})},
 		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "t1", Output: "ok\nok\nok"}},
 		domain.ReplyStreamed{Text: "All "},
 		domain.ReplyStreamed{Text: "tests "},
@@ -160,15 +167,18 @@ func TestShowsTheConversation(t *testing.T) {
 	}
 }
 
+var fixTypoRequest = func() domain.PermissionRequested {
+	request := claudeRequest("p1", "Edit", map[string]any{"file_path": "/work/a.go", "old_string": "teh", "new_string": "the"})
+	request.Description = "Fix the typo"
+	return request
+}()
+
 func TestPermissionPrompt(t *testing.T) {
 	chat := &fakeChat{}
 	chatModel := apply(newTestModel(chat),
 		domain.TurnStarted{Index: 1},
-		domain.PermissionAsked{Request: domain.PermissionRequested{
-			RequestID: "p1", Tool: "Edit", Description: "Fix the typo",
-			Input: map[string]any{"file_path": "/work/a.go", "old_string": "teh", "new_string": "the"},
-		}},
-		domain.PermissionAsked{Request: domain.PermissionRequested{RequestID: "p2", Tool: "Bash", Input: map[string]any{"command": "rm -rf build"}}},
+		domain.PermissionAsked{Request: fixTypoRequest},
+		domain.PermissionAsked{Request: claudeRequest("p2", "Bash", map[string]any{"command": "rm -rf build"})},
 	)
 	view := plainView(chatModel)
 	for _, want := range []string{"Allow Edit?", "Fix the typo", "- teh", "+ the", "y allow · n deny · 1 more waiting"} {
@@ -252,12 +262,23 @@ func TestCommentCard(t *testing.T) {
 	}
 }
 
+// claudeCall is a Claude Code tool call as its adapter describes it.
+func claudeCall(id, name string, input map[string]any) domain.ToolCalled {
+	return domain.ToolCalled{ID: id, Name: name, Input: input, Action: claudecode.DescribeTool(name, input)}
+}
+
+func claudeRequest(requestID, name string, input map[string]any) domain.PermissionRequested {
+	return domain.PermissionRequested{RequestID: requestID, Tool: name, Input: input, Action: claudecode.DescribeTool(name, input)}
+}
+
 func called(id, name string, input map[string]any) domain.ChatUpdate {
-	return domain.EntryAdded{Entry: domain.ToolCalled{ID: id, Name: name, Input: input}}
+	return domain.EntryAdded{Entry: claudeCall(id, name, input)}
 }
 
 func calledBy(parent, id, name string) domain.ChatUpdate {
-	return domain.EntryAdded{Entry: domain.ToolCalled{ID: id, Name: name, ParentToolUseID: parent}}
+	call := claudeCall(id, name, nil)
+	call.ParentToolUseID = parent
+	return domain.EntryAdded{Entry: call}
 }
 
 func finished(id string) domain.ChatUpdate {
@@ -376,7 +397,7 @@ func TestBackgroundSubagentKeepsGroupRunning(t *testing.T) {
 
 func TestResumedOpenCallsAreStopped(t *testing.T) {
 	chat := &fakeChat{
-		history: []domain.ChatEntry{domain.ToolCalled{ID: "b1", Name: "Bash"}},
+		history: []domain.ChatEntry{claudeCall("b1", "Bash", nil)},
 		turns:   []domain.Turn{{Index: 4}},
 	}
 	view := plainView(newTestModel(chat))
@@ -391,7 +412,7 @@ func TestResumedOpenCallsAreStopped(t *testing.T) {
 
 func TestHeaderStates(t *testing.T) {
 	chatModel := apply(newTestModel(&fakeChat{}),
-		domain.SessionBound{SessionID: "s", Model: "claude-haiku-5-5"},
+		domain.SessionBound{SessionID: "s", Model: "haiku-5-5"},
 		domain.TurnStarted{Index: 2},
 		domain.ThinkingStreamed{Text: "hm"},
 	)
@@ -409,5 +430,38 @@ func TestHeaderStates(t *testing.T) {
 	}
 	if width := lipgloss.Width(strings.SplitN(chatModel.View().Content, "\n", 2)[0]); width != 80 {
 		t.Errorf("header %d wide", width)
+	}
+}
+
+// Another agent's tools show by their kinds, whatever their names.
+func TestToolsShowByKindNotName(t *testing.T) {
+	chatModel := apply(newTestModel(&fakeChat{}),
+		domain.TurnStarted{Index: 1},
+		domain.EntryAdded{Entry: domain.ToolCalled{ID: "s1", Name: "shell", Action: domain.ToolAction{
+			Kind: domain.ToolCommand, Command: &domain.CommandCall{Command: "make test"},
+		}}},
+		domain.EntryAdded{Entry: domain.ToolCalled{ID: "s2", Name: "apply_patch", Action: domain.ToolAction{
+			Kind: domain.ToolEdit, Path: "/work/a.go", Change: &domain.ProposedChange{Edits: []domain.TextEdit{{Old: "a", New: "b"}}},
+		}}},
+		domain.EntryAdded{Entry: domain.ToolCalled{ID: "s3", Name: "lookup", Action: domain.ToolAction{
+			Kind: domain.ToolMCP, MCP: &domain.MCPCall{Server: "docs", Tool: "lookup"},
+		}}},
+	)
+	lineWith(t, plainView(chatModel), "Ran 1 command, edited 1 file, 1 call to docs")
+	chatModel, _ = press(t, chatModel, ctrlO)
+	assertContains(t, detailOf(t, chatModel, "s1"), "shell · running", "$ make test")
+	assertContains(t, detailOf(t, chatModel, "s2"), "a.go", "- a", "+ b")
+	assertContains(t, detailOf(t, chatModel, "s3"), "docs · lookup")
+}
+
+func TestEscapeLeavesAnAgentThatCannotBeInterrupted(t *testing.T) {
+	chat := &fakeChat{cannotInterrupt: true}
+	chatModel := apply(newTestModel(chat), domain.TurnStarted{Index: 1})
+	if strings.Contains(plainView(chatModel), "esc interrupt") {
+		t.Error("offers esc interrupt")
+	}
+	press(t, chatModel, escKey)
+	if chat.interrupts != 0 {
+		t.Errorf("interrupts %d", chat.interrupts)
 	}
 }

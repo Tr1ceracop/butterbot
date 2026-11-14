@@ -1,0 +1,68 @@
+package claudecode
+
+import (
+	"context"
+	"slices"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
+)
+
+// DefaultCommand runs Claude Code from PATH.
+var DefaultCommand = []string{"claude"}
+
+// Launcher runs an agent command that speaks Claude Code's stream-json,
+// e.g. claude itself or a wrapper running it in a container.
+type Launcher struct {
+	spawner port.ProcessSpawner
+	command []string
+}
+
+var _ port.AgentLauncher = (*Launcher)(nil)
+
+// NewLauncher appends the launch's flags to command; an empty command is DefaultCommand.
+func NewLauncher(spawner port.ProcessSpawner, command []string) *Launcher {
+	if len(command) == 0 {
+		command = DefaultCommand
+	}
+	return &Launcher{spawner: spawner, command: slices.Clone(command)}
+}
+
+func (launcher *Launcher) Capabilities() domain.AgentCapabilities {
+	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: true}
+}
+
+func (launcher *Launcher) Launch(ctx context.Context, workspaceRoot string, launch domain.AgentLaunch) (port.AgentSession, error) {
+	process, err := launcher.spawner.Spawn(ctx, port.ProcessSpec{
+		Dir:  workspaceRoot,
+		Argv: append(slices.Clone(launcher.command), launchFlags(launch)...),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return startSession(process), nil
+}
+
+// launchFlags make claude speak stream-json both ways, so the session
+// writes messages and answers to stdin and reads events from stdout.
+func launchFlags(launch domain.AgentLaunch) []string {
+	flags := []string{
+		"-p",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"--verbose",
+		"--include-partial-messages",
+	}
+	if launch.SkipPermissions {
+		flags = append(flags, "--dangerously-skip-permissions")
+	} else {
+		flags = append(flags, "--permission-prompt-tool", "stdio")
+	}
+	if launch.SystemPrompt != "" {
+		flags = append(flags, "--append-system-prompt", launch.SystemPrompt)
+	}
+	if launch.ResumeSessionID != "" {
+		flags = append(flags, "--resume", launch.ResumeSessionID)
+	}
+	return append(flags, launch.ExtraArgs...)
+}

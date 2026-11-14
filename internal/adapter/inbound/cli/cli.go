@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -24,7 +26,9 @@ type Settings struct {
 	Dir string
 	// StateDir replaces <root>/.butterbot; empty keeps it.
 	StateDir string
-	// AgentCommand replaces `claude`; empty keeps it.
+	// AgentType selects the agent's adapter.
+	AgentType string
+	// AgentCommand replaces the adapter's default command; empty keeps it.
 	AgentCommand []string
 }
 
@@ -32,25 +36,29 @@ type ChatFactory func(ctx context.Context, settings Settings) (port.Chat, error)
 
 var errNeedsTerminal = errors.New("butterbot needs a terminal")
 
-const longHelp = `Chat with a coding agent (Claude Code) in a workspace, with its tool calls,
-per-turn diffs and line-level review comments.
+const longHelp = `Chat with a coding agent in a workspace, with its tool calls, per-turn diffs
+and line-level review comments.
 
 The workspace root is --dir, else the nearest directory from here up (stopping
 at $HOME) that holds a .butterbot/, else the git top level, else the working
 directory. The agent runs in the root; butterbot keeps its sessions and
 snapshots in <root>/.butterbot/, or in --state.
 
-Arguments after -- go to the agent: by default they are appended to claude's
-command line; with --agent they are the agent command itself, run instead of
-claude, and butterbot appends its own flags (stream-json, permission prompts,
---resume, system prompt) to it.`
+--agent-type picks the agent; "claude" (Claude Code, the default) is the only
+one so far.
+
+Arguments after -- go to the agent: by default they are appended to its
+command line (claude); with --agent they are the agent command itself, run
+instead of claude, and butterbot appends the adapter's flags (stream-json,
+permission prompts, --resume, system prompt) to it.`
 
 const examples = `  butterbot
   butterbot --new -- --model haiku
   butterbot --dir ~/src/api --yolo
   butterbot --state /tmp/state --agent -- podman exec -i -w "$PWD" sandbox claude`
 
-func New(newChat ChatFactory, build Build) *cobra.Command {
+// New takes the agent types the factory knows; the first is the default.
+func New(newChat ChatFactory, build Build, agentTypes []string) *cobra.Command {
 	var settings Settings
 	var newSession, yolo, agentCommand bool
 	command := &cobra.Command{
@@ -66,6 +74,9 @@ func New(newChat ChatFactory, build Build) *cobra.Command {
 			}
 			if agentCommand && len(args) == 0 {
 				return errors.New("--agent needs the agent command after --")
+			}
+			if !slices.Contains(agentTypes, settings.AgentType) {
+				return fmt.Errorf("unknown --agent-type %q (known: %s)", settings.AgentType, strings.Join(agentTypes, ", "))
 			}
 			return nil
 		},
@@ -85,8 +96,9 @@ func New(newChat ChatFactory, build Build) *cobra.Command {
 	flags.StringVar(&settings.Dir, "dir", "", "workspace root (default: found from the working directory)")
 	flags.StringVar(&settings.StateDir, "state", "", "state directory (default: <root>/.butterbot)")
 	flags.BoolVar(&newSession, "new", false, "start a new session instead of resuming the newest free one")
-	flags.BoolVar(&yolo, "yolo", false, "skip the agent's permission prompts (--dangerously-skip-permissions)")
-	flags.BoolVar(&agentCommand, "agent", false, "the arguments after -- are the agent command, run instead of claude")
+	flags.BoolVar(&yolo, "yolo", false, "skip the agent's permission prompts (claude: --dangerously-skip-permissions)")
+	flags.StringVar(&settings.AgentType, "agent-type", agentTypes[0], "the agent: "+strings.Join(agentTypes, ", "))
+	flags.BoolVar(&agentCommand, "agent", false, "the arguments after -- are the agent command, run instead of the agent type's default")
 	return command
 }
 

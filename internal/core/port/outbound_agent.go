@@ -6,8 +6,11 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 )
 
-// AgentLauncher starts the coding agent.
+// AgentLauncher starts a coding agent; each agent has its own adapter,
+// which turns the launch into its command line and its output into
+// domain events.
 type AgentLauncher interface {
+	Capabilities() domain.AgentCapabilities
 	// Launch runs the agent in workspaceRoot, where it keeps its sessions;
 	// cancelling ctx interrupts it.
 	Launch(ctx context.Context, workspaceRoot string, launch domain.AgentLaunch) (AgentSession, error)

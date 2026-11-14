@@ -38,7 +38,7 @@ func invoke(t *testing.T, terminal bool, args ...string) invocation {
 		result.settings = settings
 		result.opened = true
 		return chat, nil
-	}, Build{Version: "v1.2.3"})
+	}, Build{Version: "v1.2.3"}, []string{"claude", "other"})
 	command.SetArgs(args)
 	command.SilenceErrors = true
 	result.err = command.ExecuteContext(context.Background())
@@ -52,7 +52,7 @@ func TestArgumentsAfterDashGoToClaude(t *testing.T) {
 	if !errors.Is(result.err, errStop) {
 		t.Fatalf("err %v", result.err)
 	}
-	if want := (Settings{Dir: "/work", StateDir: "/state"}); !reflect.DeepEqual(result.settings, want) {
+	if want := (Settings{Dir: "/work", StateDir: "/state", AgentType: "claude"}); !reflect.DeepEqual(result.settings, want) {
 		t.Errorf("settings %+v", result.settings)
 	}
 	if want := (port.ChatOptions{New: true, Yolo: true, AgentArgs: []string{"--model", "haiku"}}); !reflect.DeepEqual(result.options, want) {
@@ -73,8 +73,18 @@ func TestAgentTakesTheCommandAfterDash(t *testing.T) {
 	}
 }
 
+func TestAgentTypeSelectsTheAdapter(t *testing.T) {
+	result := invoke(t, true, "--agent-type", "other", "--agent", "--", "wrapper")
+	if !errors.Is(result.err, errStop) {
+		t.Fatalf("err %v", result.err)
+	}
+	if result.settings.AgentType != "other" || !reflect.DeepEqual(result.settings.AgentCommand, []string{"wrapper"}) {
+		t.Errorf("settings %+v", result.settings)
+	}
+}
+
 func TestRejectedInvocations(t *testing.T) {
-	for _, args := range [][]string{{"--agent"}, {"--agent", "--"}, {"stray"}, {"stray", "--", "x"}} {
+	for _, args := range [][]string{{"--agent"}, {"--agent", "--"}, {"stray"}, {"stray", "--", "x"}, {"--agent-type", "codex"}} {
 		if result := invoke(t, true, args...); result.err == nil || result.opened {
 			t.Errorf("%q: err %v, opened %v", args, result.err, result.opened)
 		}

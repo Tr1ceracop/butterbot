@@ -4,10 +4,11 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/inbound/cli"
-	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/claudestream"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/claudecode"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/fsstate"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/git"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/localprocess"
@@ -21,8 +22,11 @@ var Version = "(dev)"
 // Commit is set at link time where the build has no .git for Go to stamp vcs.revision, as in nix build.
 var Commit = ""
 
+// agentTypes are the --agent-type values; the first is the default.
+var agentTypes = []string{"claude"}
+
 func Run(ctx context.Context) error {
-	return cli.New(openChat, cli.Build{Version: Version, Commit: Commit}).ExecuteContext(ctx)
+	return cli.New(openChat, cli.Build{Version: Version, Commit: Commit}, agentTypes).ExecuteContext(ctx)
 }
 
 // ExitCode passes on the exit status of a process butterbot ran.
@@ -48,18 +52,31 @@ func openChat(ctx context.Context, settings cli.Settings) (port.Chat, error) {
 	if err != nil {
 		return nil, err
 	}
+	launcher, err := newLauncher(settings)
+	if err != nil {
+		return nil, err
+	}
 	if err := layout.Ensure(); err != nil {
 		return nil, err
 	}
-	return newChat(layout, claudestream.NewLauncher(localprocess.Spawner{}, settings.AgentCommand)), nil
+	return newChat(layout, launcher), nil
+}
+
+func newLauncher(settings cli.Settings) (port.AgentLauncher, error) {
+	switch settings.AgentType {
+	case "claude":
+		return claudecode.NewLauncher(localprocess.Spawner{}, settings.AgentCommand), nil
+	}
+	return nil, fmt.Errorf("unknown agent type %q", settings.AgentType)
 }
 
 func newChat(layout fsstate.Layout, launcher port.AgentLauncher) *chat.Service {
 	return chat.New(chat.Dependencies{
-		Workspace:     git.NewWorkspaceSource(layout.Root),
-		Launcher:      launcher,
-		Snapshots:     git.NewSnapshotStore(layout.SnapshotsDir(), layout.WorkspaceKey()),
-		Conversations: fsstate.NewConversationStore(layout.SessionsDir()),
+		Workspace: git.NewWorkspaceSource(layout.Root),
+		Launcher:  launcher,
+		Snapshots: git.NewSnapshotStore(layout.SnapshotsDir(), layout.WorkspaceKey()),
+		// Logs without tool actions predate the agent port; Claude Code wrote them.
+		Conversations: fsstate.NewConversationStore(layout.SessionsDir(), claudecode.DescribeTool),
 		DiffRenderer:  git.NewDiffRenderer(layout.SnapshotsDir()),
 	})
 }

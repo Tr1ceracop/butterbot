@@ -198,7 +198,7 @@ func TestSplitLayoutClicks(t *testing.T) {
 func TestWheelScrollsTheDetail(t *testing.T) {
 	chatModel := apply(resized(newTestModel(&fakeChat{}), 160, 20),
 		called("b1", "Bash", map[string]any{"command": "seq 100"}),
-		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "b1", Bash: &domain.BashOutput{Stdout: strings.Repeat("line\n", 99) + "last"}}},
+		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "b1", Command: &domain.CommandOutput{Stdout: strings.Repeat("line\n", 99) + "last"}}},
 	)
 	chatModel, _ = press(t, withMouse(t, chatModel), ctrlO)
 	_, detailRow := cellOf(t, chatModel, "$ seq 100", 81)

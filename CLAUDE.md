@@ -1,8 +1,8 @@
 # CLAUDE.md
 
-`butterbot` is a terminal front end for a coding agent (Claude Code via
-`claude -p` stream-json): chat, tool calls, per-turn diffs, line-level review
-comments. It runs in any directory; meeseeks runs it against the agent in its sandboxes.
+`butterbot` is a terminal front end for a coding agent: chat, tool calls,
+per-turn diffs, line-level review comments. The agent sits behind
+`port.AgentLauncher`; Claude Code (`claude -p` stream-json) is its only adapter. It runs in any directory; meeseeks runs it against the agent in its sandboxes.
 
 Vocabulary: the *workspace* is the directory the agent runs in (its root) and
 the git repos it holds; the *state dir* is `.butterbot/` (or `--state`) with
@@ -15,7 +15,7 @@ the git repos it holds; the *state dir* is `.butterbot/` (or `--state`) with
 | Ring | Directory | Contains | May import |
 |------|-----------|----------|------------|
 | Core | `internal/core/` | `domain/` model + rules, `port/` interfaces, `service/` use cases | stdlib + `core/` |
-| Adapters | `internal/adapter/` | `inbound/` (driving: `cli`, `tui`) + `outbound/` (driven: `claudestream`, `git`, `fsstate`, `localprocess`) | `core`, `platform` |
+| Adapters | `internal/adapter/` | `inbound/` (driving: `cli`, `tui`) + `outbound/` (driven: `claudecode`, `git`, `fsstate`, `localprocess`) | `core`, `platform` |
 | Platform | `internal/platform/` | raw transports (`gitexec`: runs the git CLI) | stdlib, **not** `core` |
 | Composition root | `internal/app/` | wiring | everything |
 
@@ -26,6 +26,9 @@ the git repos it holds; the *state dir* is `.butterbot/` (or `--state`) with
 - Core unit tests use in-test fakes; `internal/app` tests run the real adapters against temp git repos.
 - `internal/arch/guard_test.go` enforces the dependency rule.
 - `cmd/butterbot/main.go` stays thin: `app.Run(ctx)`.
+- Agent specifics (command line, stream format, tool names) stay in the agent's
+  adapter. It reads each tool call into a `domain.ToolAction` (kind + structured
+  input); core and TUI switch on kinds, never on tool names.
 
 ## Commands
 

@@ -85,9 +85,9 @@ func TestRenderCacheFollowsWidth(t *testing.T) {
 func TestRenderCacheDropsGroupOnResult(t *testing.T) {
 	chatModel := newTestModel(&fakeChat{})
 	chatModel = apply(chatModel,
-		domain.EntryAdded{Entry: domain.ToolCalled{ID: "t1", Name: "Bash"}},
+		domain.EntryAdded{Entry: claudeCall("t1", "Bash", nil)},
 		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "t1"}},
-		domain.EntryAdded{Entry: domain.ToolCalled{ID: "t2", Name: "Bash"}},
+		domain.EntryAdded{Entry: claudeCall("t2", "Bash", nil)},
 	)
 	if cached := chatModel.transcript.items[0].rendered; strings.Contains(ansi.Strip(cached), "✗") {
 		t.Fatalf("failure shown before it arrived: %q", cached)

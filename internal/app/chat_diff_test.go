@@ -26,6 +26,10 @@ func (agent *scriptedAgent) Launch(context.Context, string, domain.AgentLaunch) 
 	return agent, nil
 }
 
+func (agent *scriptedAgent) Capabilities() domain.AgentCapabilities {
+	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: true}
+}
+
 func (agent *scriptedAgent) Events() <-chan domain.AgentEvent { return agent.events }
 
 func (agent *scriptedAgent) Send(context.Context, string) error {

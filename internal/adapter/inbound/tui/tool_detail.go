@@ -11,20 +11,24 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 )
 
-// detailLines renders the call for the Tools tab's lower half, per tool.
+// detailLines renders the call for the Tools tab's lower half, per kind.
 func (chatModel model) detailLines(call *toolCall, width int) []string {
 	width = max(width, 10)
 	lines := []string{detailTitle(call)}
-	switch name := call.called.Name; {
-	case name == "Bash":
-		lines = append(lines, chatModel.bashDetail(call, width)...)
-	case isFileChange(name):
-		lines = append(lines, chatModel.fileChangeDetail(call, width)...)
-	case name == "Read":
+	switch call.kind() {
+	case domain.ToolCommand:
+		lines = append(lines, chatModel.commandDetail(call, width)...)
+	case domain.ToolEdit, domain.ToolWrite:
+		if hasChange(call) {
+			lines = append(lines, chatModel.fileChangeDetail(call, width)...)
+		} else {
+			lines = append(lines, genericDetail(call, width)...)
+		}
+	case domain.ToolRead:
 		lines = append(lines, readDetail(call, chatModel.transcript.rootDir, width)...)
-	case name == "Grep" || name == "Glob":
+	case domain.ToolSearch:
 		lines = append(lines, searchDetail(call, chatModel.transcript.rootDir, width)...)
-	case call.isSubagent():
+	case domain.ToolSubagent:
 		lines = append(lines, chatModel.subagentDetail(call, width)...)
 	default:
 		lines = append(lines, genericDetail(call, width)...)
@@ -37,8 +41,8 @@ func (chatModel model) detailLines(call *toolCall, width int) []string {
 
 func detailTitle(call *toolCall) string {
 	title := call.called.Name
-	if server, isMCP := mcpServer(call.called.Name); isMCP {
-		title = server + " · " + callName(call.called.Name)
+	if mcp, isMCP := call.mcpCall(); isMCP {
+		title = mcp.Server + " · " + callName(call)
 	}
 	parts := []string{statusIcon(call) + " " + lipgloss.NewStyle().Bold(true).Render(title), statusWord(call)}
 	if duration := callDuration(call); duration > 0 {
@@ -52,9 +56,12 @@ func sectionRule(label string, width int) string {
 	return dimStyle.Render(text + strings.Repeat("─", max(width-lipgloss.Width(text), 0)))
 }
 
-func inputText(call *toolCall, key string) string {
-	text, _ := call.called.Input[key].(string)
-	return text
+// commandCall is the command call's input; empty when the agent gave none.
+func (call *toolCall) commandCall() domain.CommandCall {
+	if call.called.Action.Command == nil {
+		return domain.CommandCall{}
+	}
+	return *call.called.Action.Command
 }
 
 // outcomeLines tells why a call has no regular result: it was denied,
@@ -84,54 +91,50 @@ func styledBlock(text string, width int, style lipgloss.Style) []string {
 	return lines
 }
 
-func (chatModel model) bashDetail(call *toolCall, width int) []string {
+func (chatModel model) commandDetail(call *toolCall, width int) []string {
 	var lines []string
-	for index, commandLine := range wrapText(plainText(inputText(call, "command")), width-2) {
+	command := call.commandCall()
+	for index, commandLine := range wrapText(plainText(command.Command), width-2) {
 		prefix := "  "
 		if index == 0 {
 			prefix = toolStyle.Render("$ ")
 		}
 		lines = append(lines, prefix+commandLine)
 	}
-	if description := inputText(call, "description"); description != "" {
-		lines = append(lines, styledBlock(description, width, dimStyle)...)
+	if command.Description != "" {
+		lines = append(lines, styledBlock(command.Description, width, dimStyle)...)
 	}
-	if workDir := inputText(call, "cwd"); workDir != "" {
-		lines = append(lines, dimStyle.Render("cwd: "+relativePath(workDir, chatModel.transcript.rootDir)))
+	if command.WorkDir != "" {
+		lines = append(lines, dimStyle.Render("cwd: "+relativePath(command.WorkDir, chatModel.transcript.rootDir)))
 	}
 	if outcome, done := outcomeLines(call, width); done {
 		return append(lines, outcome...)
 	}
 	finished := call.finished
-	bash := finished.Bash
+	output := finished.Command
 	exitLabel := "exit 0"
 	switch {
-	case bash != nil && bash.Interrupted:
+	case output != nil && output.Interrupted:
 		exitLabel = "interrupted"
-	case bash != nil && bash.ExitCode != 0:
-		exitLabel = fmt.Sprintf("exit %d", bash.ExitCode)
+	case output != nil && output.ExitCode != 0:
+		exitLabel = fmt.Sprintf("exit %d", output.ExitCode)
 	case finished.IsError:
 		exitLabel = "failed"
 	}
 	switch {
-	case bash != nil && (bash.Stdout != "" || bash.Stderr != ""):
-		if bash.Stdout != "" {
+	case output != nil && (output.Stdout != "" || output.Stderr != ""):
+		if output.Stdout != "" {
 			lines = append(lines, sectionRule("stdout", width))
-			lines = append(lines, wrapText(plainText(bash.Stdout), width)...)
+			lines = append(lines, wrapText(plainText(output.Stdout), width)...)
 		}
-		if bash.Stderr != "" {
+		if output.Stderr != "" {
 			lines = append(lines, sectionRule("stderr", width))
-			lines = append(lines, styledBlock(bash.Stderr, width, warningStyle)...)
+			lines = append(lines, styledBlock(output.Stderr, width, warningStyle)...)
 		}
-	case strings.TrimSpace(finished.Output) != "" && (bash == nil || finished.IsError):
-		// A failed command's streams come merged into the text, after its
-		// "Exit code N" line.
-		output := finished.Output
-		if first, rest, found := strings.Cut(output, "\n"); found && strings.HasPrefix(first, "Exit code ") {
-			output = rest
-		}
+	case strings.TrimSpace(finished.Output) != "" && (output == nil || finished.IsError):
+		// A failed command's streams may come merged into the text.
 		lines = append(lines, sectionRule("output", width))
-		lines = append(lines, wrapText(plainText(output), width)...)
+		lines = append(lines, wrapText(plainText(finished.Output), width)...)
 	default:
 		lines = append(lines, dimStyle.Render("(no output)"))
 	}
@@ -147,7 +150,7 @@ func (chatModel model) bashDetail(call *toolCall, width int) []string {
 }
 
 func (chatModel model) fileChangeDetail(call *toolCall, width int) []string {
-	header := relativePath(inputText(call, "file_path"), chatModel.transcript.rootDir)
+	header := relativePath(call.called.Action.Path, chatModel.transcript.rootDir)
 	if added, removed, known := lineCounts(call); known {
 		header += "  " + addedStyle.Render(fmt.Sprintf("+%d", added)) + " " + removedStyle.Render(fmt.Sprintf("−%d", removed))
 	}
@@ -164,16 +167,18 @@ func (chatModel model) fileChangeDetail(call *toolCall, width int) []string {
 }
 
 func readDetail(call *toolCall, rootDir string, width int) []string {
-	lines := []string{relativePath(inputText(call, "file_path"), rootDir)}
-	offset, hasOffset := call.called.Input["offset"].(float64)
-	limit, hasLimit := call.called.Input["limit"].(float64)
+	lines := []string{relativePath(call.called.Action.Path, rootDir)}
+	lineRange := domain.LineRange{}
+	if call.called.Action.Lines != nil {
+		lineRange = *call.called.Action.Lines
+	}
 	switch {
-	case hasOffset && hasLimit:
-		lines = append(lines, fmt.Sprintf("lines %d–%d", int(offset), int(offset+limit)-1))
-	case hasOffset:
-		lines = append(lines, fmt.Sprintf("from line %d", int(offset)))
-	case hasLimit:
-		lines = append(lines, fmt.Sprintf("first %d lines", int(limit)))
+	case lineRange.Offset > 0 && lineRange.Limit > 0:
+		lines = append(lines, fmt.Sprintf("lines %d–%d", lineRange.Offset, lineRange.Offset+lineRange.Limit-1))
+	case lineRange.Offset > 0:
+		lines = append(lines, fmt.Sprintf("from line %d", lineRange.Offset))
+	case lineRange.Limit > 0:
+		lines = append(lines, fmt.Sprintf("first %d lines", lineRange.Limit))
 	default:
 		lines = append(lines, "whole file")
 	}
@@ -188,16 +193,18 @@ func readDetail(call *toolCall, rootDir string, width int) []string {
 }
 
 func searchDetail(call *toolCall, rootDir string, width int) []string {
-	lines := []string{"pattern: " + inputText(call, "pattern")}
-	path := inputText(call, "path")
+	search := domain.SearchCall{}
+	if call.called.Action.Search != nil {
+		search = *call.called.Action.Search
+	}
+	lines := []string{"pattern: " + search.Pattern}
+	path := call.called.Action.Path
 	if path == "" {
 		path = "."
 	}
 	lines = append(lines, "path: "+relativePath(path, rootDir))
-	for _, key := range []string{"glob", "type", "output_mode"} {
-		if value := inputText(call, key); value != "" {
-			lines = append(lines, key+": "+value)
-		}
+	for _, key := range slices.Sorted(maps.Keys(search.Filters)) {
+		lines = append(lines, key+": "+search.Filters[key])
 	}
 	if outcome, done := outcomeLines(call, width); done {
 		return append(lines, outcome...)
@@ -208,7 +215,7 @@ func searchDetail(call *toolCall, rootDir string, width int) []string {
 	return append(lines, dimStyle.Render(matchCount(call.finished.Output)+" · matches collapsed"))
 }
 
-// matchCount takes Claude's own count ("Found 3 files") when it gives one.
+// matchCount takes the tool's own count ("Found 3 files") when it gives one.
 func matchCount(output string) string {
 	first := firstLine(output)
 	switch {
@@ -224,7 +231,8 @@ func (chatModel model) subagentDetail(call *toolCall, width int) []string {
 	if call.finished != nil {
 		run = call.finished.Subagent
 	}
-	agentType := inputText(call, "subagent_type")
+	subagent := call.subagentCall()
+	agentType := subagent.AgentType
 	if run != nil && run.AgentType != "" {
 		agentType = run.AgentType
 	}
@@ -232,16 +240,16 @@ func (chatModel model) subagentDetail(call *toolCall, width int) []string {
 	if count := len(call.subagentCalls); count > 0 {
 		facts = append(facts, fmt.Sprintf("%d %s", count, plural(count, "call", "calls")))
 	}
-	if background, _ := call.called.Input["run_in_background"].(bool); background {
+	if subagent.Background {
 		facts = append(facts, "background")
 	}
 	lines := []string{joinNonEmpty(" · ", facts...)}
-	if description := inputText(call, "description"); description != "" {
-		lines = append(lines, styledBlock(description, width, lipgloss.NewStyle().Bold(true))...)
+	if subagent.Description != "" {
+		lines = append(lines, styledBlock(subagent.Description, width, lipgloss.NewStyle().Bold(true))...)
 	}
-	if prompt := inputText(call, "prompt"); prompt != "" {
+	if subagent.Prompt != "" {
 		lines = append(lines, sectionRule("prompt", width))
-		lines = append(lines, wrapText(plainText(prompt), width)...)
+		lines = append(lines, wrapText(plainText(subagent.Prompt), width)...)
 	}
 	if len(call.subagentCalls) > 0 {
 		lines = append(lines, sectionRule("calls", width))

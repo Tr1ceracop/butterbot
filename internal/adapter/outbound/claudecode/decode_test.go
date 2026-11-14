@@ -1,4 +1,4 @@
-package claudestream
+package claudecode
 
 import (
 	"bufio"
@@ -56,7 +56,7 @@ func TestDecodeTwoTurnsWithTools(t *testing.T) {
 	events, replies := decodeFixture(t, "turns.jsonl")
 
 	sessions := eventsOf[domain.SessionStarted](events)
-	if len(sessions) != 1 || sessions[0].SessionID != "23f19692-c2ab-4b71-a568-3c1580a24cec" || sessions[0].Model != "claude-haiku-5-5" {
+	if len(sessions) != 1 || sessions[0].SessionID != "23f19692-c2ab-4b71-a568-3c1580a24cec" || sessions[0].Model != "haiku-5-5" {
 		t.Errorf("sessions %+v", sessions)
 	}
 	var toolNames []string
@@ -172,7 +172,7 @@ func TestDecodeStructuredToolResults(t *testing.T) {
 		NewStart: 1, NewLines: 2,
 		Lines: []domain.DiffLine{{Kind: domain.LineAdded, NewNo: 1, Text: "alpha"}, {Kind: domain.LineAdded, NewNo: 2, Text: "beta"}},
 	}}}
-	if !reflect.DeepEqual(write.Edit, wantWrite) || write.Bash != nil {
+	if !reflect.DeepEqual(write.Edit, wantWrite) || write.Command != nil {
 		t.Errorf("write %+v", write.Edit)
 	}
 	wantEdit := &domain.FileEdit{Path: "/box/m1/SPIKE.md", Hunks: []domain.Hunk{{
@@ -186,8 +186,8 @@ func TestDecodeStructuredToolResults(t *testing.T) {
 	if !reflect.DeepEqual(edit.Edit, wantEdit) {
 		t.Errorf("edit %+v", edit.Edit)
 	}
-	if bash.Bash == nil || *bash.Bash != (domain.BashOutput{Stdout: "2 /box/m1/SPIKE.md"}) || bash.Edit != nil {
-		t.Errorf("bash %+v", bash.Bash)
+	if bash.Command == nil || *bash.Command != (domain.CommandOutput{Stdout: "2 /box/m1/SPIKE.md"}) || bash.Edit != nil {
+		t.Errorf("bash %+v", bash.Command)
 	}
 }
 
@@ -200,15 +200,15 @@ func TestDecodeFailedCommandAndOverwrite(t *testing.T) {
 		t.Fatalf("results %+v", results)
 	}
 	failed := results[0]
-	if !failed.IsError || failed.Bash == nil || failed.Bash.ExitCode != 3 || failed.Text != "Exit code 3\nout\nerr" {
-		t.Errorf("failed command %+v, bash %+v", failed, failed.Bash)
+	if !failed.IsError || failed.Command == nil || failed.Command.ExitCode != 3 || failed.Text != "out\nerr" {
+		t.Errorf("failed command %+v, bash %+v", failed, failed.Command)
 	}
 	overwrite := results[2].Edit
 	if overwrite == nil || overwrite.Created || len(overwrite.Hunks) != 1 || len(overwrite.Hunks[0].Lines) != 3 || overwrite.Hunks[0].Lines[2].Text != "three" {
 		t.Errorf("overwrite %+v", overwrite)
 	}
-	if succeeded := results[5]; succeeded.Bash == nil || succeeded.Bash.Stdout != "done" || succeeded.Bash.ExitCode != 0 {
-		t.Errorf("command %+v", succeeded.Bash)
+	if succeeded := results[5]; succeeded.Command == nil || succeeded.Command.Stdout != "done" || succeeded.Command.ExitCode != 0 {
+		t.Errorf("command %+v", succeeded.Command)
 	}
 }
 
@@ -239,7 +239,7 @@ func TestDecodeDeniedAndInterruptedResultsStayText(t *testing.T) {
 	for _, fixture := range []string{"permission.jsonl", "interrupt.jsonl"} {
 		events, _ := decodeFixture(t, fixture)
 		for _, result := range eventsOf[domain.ToolResult](events) {
-			if result.IsError && (result.Bash != nil || result.Edit != nil) {
+			if result.IsError && (result.Command != nil || result.Edit != nil) {
 				t.Errorf("%s: %+v", fixture, result)
 			}
 		}

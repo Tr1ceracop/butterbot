@@ -75,9 +75,14 @@ func (agent *fakeAgent) Close() error {
 }
 
 type fakeLauncher struct {
-	agent    *fakeAgent
-	launches []domain.AgentLaunch
-	roots    []string
+	agent        *fakeAgent
+	capabilities domain.AgentCapabilities
+	launches     []domain.AgentLaunch
+	roots        []string
+}
+
+func (launcher *fakeLauncher) Capabilities() domain.AgentCapabilities {
+	return launcher.capabilities
 }
 
 func (launcher *fakeLauncher) Launch(_ context.Context, workspaceRoot string, launch domain.AgentLaunch) (port.AgentSession, error) {
@@ -214,7 +219,7 @@ type fixture struct {
 
 func newFixture() fixture {
 	agent := newFakeAgent()
-	launcher := &fakeLauncher{agent: agent}
+	launcher := &fakeLauncher{agent: agent, capabilities: domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: true}}
 	snapshots := &fakeSnapshots{}
 	conversations := newFakeConversations()
 	renderer := &fakeRenderer{unchanged: map[string]bool{}}
@@ -423,6 +428,55 @@ func TestNewIgnoresStoredSessions(t *testing.T) {
 	if fixture.launcher.launches[0].ResumeSessionID != "" || fixture.conversations.isLocked("s1") {
 		t.Errorf("launch %+v", fixture.launcher.launches[0])
 	}
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentWithoutResumeStartsFresh(t *testing.T) {
+	fixture := newFixture()
+	fixture.launcher.capabilities.Resume = false
+	fixture.conversations.sessions = []string{"s1"}
+	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fixture.launcher.launches[0].ResumeSessionID != "" || fixture.conversations.isLocked("s1") || len(chat.History()) != 0 {
+		t.Errorf("launch %+v, history %v", fixture.launcher.launches[0], chat.History())
+	}
+	if chat.Capabilities().Resume || !chat.Capabilities().Interrupt {
+		t.Errorf("capabilities %+v", chat.Capabilities())
+	}
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentWithoutInterruptOnlyDropsTheQueue(t *testing.T) {
+	fixture := newFixture()
+	fixture.launcher.capabilities.Interrupt = false
+	ctx := context.Background()
+	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chat.Send(ctx, "first"); err != nil {
+		t.Fatal(err)
+	}
+	expectSent(t, fixture.agent, "first")
+	if err := chat.Send(ctx, "second"); err != nil {
+		t.Fatal(err)
+	}
+	if err := chat.Interrupt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fixture.agent.interrupts:
+		t.Fatal("interrupted an agent that cannot be")
+	case <-time.After(50 * time.Millisecond):
+	}
+	fixture.agent.events <- domain.TurnEnded{}
+	expectNothingSent(t, fixture.agent)
 	if err := closeChat(t, chat); err != nil {
 		t.Fatal(err)
 	}
@@ -641,13 +695,14 @@ func TestToolCallsAreTimed(t *testing.T) {
 	expectSent(t, fixture.agent, "work")
 	expectUpdates(t, chat, domain.EntryAdded{Entry: domain.UserText{Text: "work", At: testTime.Add(time.Second)}}, domain.TurnStarted{Index: 1})
 
-	fixture.agent.events <- domain.ToolUse{ID: "t1", Name: "Bash", Input: map[string]any{"command": "ls"}}
-	fixture.agent.events <- domain.ToolResult{ToolUseID: "t1", Text: "a", Bash: &domain.BashOutput{Stdout: "a"}}
+	listAction := domain.ToolAction{Kind: domain.ToolCommand, Command: &domain.CommandCall{Command: "ls"}}
+	fixture.agent.events <- domain.ToolUse{ID: "t1", Name: "Bash", Input: map[string]any{"command": "ls"}, Action: listAction}
+	fixture.agent.events <- domain.ToolResult{ToolUseID: "t1", Kind: domain.ToolCommand, Text: "a", Command: &domain.CommandOutput{Stdout: "a"}}
 	fixture.agent.events <- domain.ToolResult{ToolUseID: "unknown", Text: "b"}
 	expectUpdates(t, chat,
-		domain.EntryAdded{Entry: domain.ToolCalled{ID: "t1", Name: "Bash", Input: map[string]any{"command": "ls"}, At: testTime.Add(2 * time.Second)}},
+		domain.EntryAdded{Entry: domain.ToolCalled{ID: "t1", Name: "Bash", Input: map[string]any{"command": "ls"}, Action: listAction, At: testTime.Add(2 * time.Second)}},
 		domain.EntryAdded{Entry: domain.ToolFinished{
-			ToolUseID: "t1", Output: "a", Bash: &domain.BashOutput{Stdout: "a"},
+			ToolUseID: "t1", Output: "a", Command: &domain.CommandOutput{Stdout: "a"},
 			Started: testTime.Add(2 * time.Second), Finished: testTime.Add(3 * time.Second),
 		}},
 		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "unknown", Output: "b", Finished: testTime.Add(4 * time.Second)}},

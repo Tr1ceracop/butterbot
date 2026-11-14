@@ -26,13 +26,20 @@ const (
 // ConversationStore keeps one JSON-lines log per session under
 // <dir>/<sessionID>.jsonl.
 type ConversationStore struct {
-	dir string
+	dir                string
+	describeLegacyTool ToolDescriber
 }
+
+// ToolDescriber reads a tool call logged without its action, by the
+// agent that wrote such logs.
+type ToolDescriber func(toolName string, input map[string]any) domain.ToolAction
 
 var _ port.ConversationStore = (*ConversationStore)(nil)
 
-func NewConversationStore(dir string) *ConversationStore {
-	return &ConversationStore{dir: dir}
+// NewConversationStore fills the actions of old tool calls with
+// describeLegacyTool; nil marks them domain.ToolOther.
+func NewConversationStore(dir string, describeLegacyTool ToolDescriber) *ConversationStore {
+	return &ConversationStore{dir: dir, describeLegacyTool: describeLegacyTool}
 }
 
 type logRecord struct {
@@ -189,7 +196,7 @@ func (store *ConversationStore) Load(sessionID string) ([]domain.ChatEntry, erro
 			if pendingErr != nil {
 				return nil, pendingErr
 			}
-			entry, known, err := decodeEntry(line)
+			entry, known, err := store.decodeEntry(line)
 			switch {
 			case err != nil:
 				pendingErr = fmt.Errorf("%s:%d: %w", path, lineNumber, err)
@@ -239,7 +246,7 @@ func encodeEntry(entry domain.ChatEntry) ([]byte, error) {
 }
 
 // decodeEntry reports known=false for a kind written by a newer version.
-func decodeEntry(line []byte) (entry domain.ChatEntry, known bool, err error) {
+func (store *ConversationStore) decodeEntry(line []byte) (entry domain.ChatEntry, known bool, err error) {
 	var record logRecord
 	if err := json.Unmarshal(line, &record); err != nil {
 		return nil, false, err
@@ -252,9 +259,9 @@ func decodeEntry(line []byte) (entry domain.ChatEntry, known bool, err error) {
 	case "agent_reply":
 		return decodeAs[domain.AgentReply](record.Entry)
 	case "tool_called":
-		return decodeAs[domain.ToolCalled](record.Entry)
+		return store.decodeToolCalled(record.Entry)
 	case "tool_finished":
-		return decodeAs[domain.ToolFinished](record.Entry)
+		return decodeToolFinished(record.Entry)
 	case "permission_answered":
 		return decodeAs[domain.PermissionAnswered](record.Entry)
 	case "turn_recorded":
@@ -270,4 +277,36 @@ func decodeAs[Entry domain.ChatEntry](encoded json.RawMessage) (domain.ChatEntry
 		return nil, false, err
 	}
 	return entry, true, nil
+}
+
+func (store *ConversationStore) decodeToolCalled(encoded json.RawMessage) (domain.ChatEntry, bool, error) {
+	var called domain.ToolCalled
+	if err := json.Unmarshal(encoded, &called); err != nil {
+		return nil, false, err
+	}
+	if called.Action.Kind == "" {
+		called.Action = domain.ToolAction{Kind: domain.ToolOther}
+		if store.describeLegacyTool != nil {
+			called.Action = store.describeLegacyTool(called.Name, called.Input)
+		}
+	}
+	return called, true, nil
+}
+
+// legacyToolFinished reads the command output that older logs keep
+// under Bash.
+type legacyToolFinished struct {
+	domain.ToolFinished
+	Bash *domain.CommandOutput
+}
+
+func decodeToolFinished(encoded json.RawMessage) (domain.ChatEntry, bool, error) {
+	var finished legacyToolFinished
+	if err := json.Unmarshal(encoded, &finished); err != nil {
+		return nil, false, err
+	}
+	if finished.Command == nil {
+		finished.Command = finished.Bash
+	}
+	return finished.ToolFinished, true, nil
 }

@@ -35,12 +35,12 @@ func TestNewToolFinishedTruncatesOnRuneBoundary(t *testing.T) {
 }
 
 func TestNewToolFinishedLimitsEveryOutput(t *testing.T) {
-	bash := &BashOutput{Stdout: "short", Stderr: strings.Repeat("ü", ToolOutputLimit)}
-	finished := NewToolFinished(ToolResult{Text: "ok", Bash: bash}, time.Time{}, time.Time{})
-	if !finished.Truncated || finished.Bash.Stdout != "short" || len(finished.Bash.Stderr) > ToolOutputLimit || !utf8.ValidString(finished.Bash.Stderr) {
-		t.Errorf("bash %d bytes of stderr, truncated %v", len(finished.Bash.Stderr), finished.Truncated)
+	command := &CommandOutput{Stdout: "short", Stderr: strings.Repeat("ü", ToolOutputLimit)}
+	finished := NewToolFinished(ToolResult{Text: "ok", Command: command}, time.Time{}, time.Time{})
+	if !finished.Truncated || finished.Command.Stdout != "short" || len(finished.Command.Stderr) > ToolOutputLimit || !utf8.ValidString(finished.Command.Stderr) {
+		t.Errorf("command %d bytes of stderr, truncated %v", len(finished.Command.Stderr), finished.Truncated)
 	}
-	if len(bash.Stderr) != 2*ToolOutputLimit {
+	if len(command.Stderr) != 2*ToolOutputLimit {
 		t.Error("the result's output was changed")
 	}
 

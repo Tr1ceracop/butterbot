@@ -1,6 +1,6 @@
-// Package claudestream runs Claude Code as `claude -p` speaking stream-json
+// Package claudecode runs Claude Code as `claude -p` speaking stream-json
 // on stdin and stdout, and implements port.AgentLauncher with it.
-package claudestream
+package claudecode
 
 import (
 	"encoding/json"
@@ -108,11 +108,11 @@ type controlRequest struct {
 }
 
 // decoder turns stdout lines into events. Claude reports its session on
-// every turn; the decoder passes it on once. It remembers the tools of open
-// calls, as a result does not name its tool.
+// every turn; the decoder passes it on once. It remembers the tool kinds of
+// open calls, as a result does not name its tool.
 type decoder struct {
 	sessionID string
-	toolNames map[string]string
+	toolKinds map[string]domain.ToolKind
 }
 
 // decode returns the line's events and, for a control request nobody else
@@ -130,7 +130,8 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 	case "system":
 		if parsed.Subtype == "init" && parsed.SessionID != decoder.sessionID {
 			decoder.sessionID = parsed.SessionID
-			return []domain.AgentEvent{domain.SessionStarted{SessionID: parsed.SessionID, Model: parsed.Model}}, nil, nil
+			model := strings.TrimPrefix(parsed.Model, "claude-")
+			return []domain.AgentEvent{domain.SessionStarted{SessionID: parsed.SessionID, Model: model}}, nil, nil
 		}
 	case "stream_event":
 		return deltaEvents(parsed.Event), nil, nil
@@ -142,10 +143,10 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 		events := assistantEvents(blocks, parent)
 		for _, event := range events {
 			if toolUse, ok := event.(domain.ToolUse); ok {
-				if decoder.toolNames == nil {
-					decoder.toolNames = map[string]string{}
+				if decoder.toolKinds == nil {
+					decoder.toolKinds = map[string]domain.ToolKind{}
 				}
-				decoder.toolNames[toolUse.ID] = toolUse.Name
+				decoder.toolKinds[toolUse.ID] = toolUse.Action.Kind
 			}
 		}
 		return events, nil, nil
@@ -155,14 +156,15 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 			return nil, nil, err
 		}
 		events := toolResults(blocks, parent, parsed.ToolResultMeta)
-		// The structured result belongs to the event's only tool result.
-		if len(events) == 1 {
-			result := events[0].(domain.ToolResult)
-			decoder.addStructure(&result, parsed.ToolUseResult)
-			events[0] = result
-		}
-		for _, event := range events {
-			delete(decoder.toolNames, event.(domain.ToolResult).ToolUseID)
+		for index, event := range events {
+			result := event.(domain.ToolResult)
+			result.Kind = decoder.toolKinds[result.ToolUseID]
+			// The structured result belongs to the event's only tool result.
+			if len(events) == 1 {
+				addStructure(&result, parsed.ToolUseResult)
+			}
+			delete(decoder.toolKinds, result.ToolUseID)
+			events[index] = result
 		}
 		return events, nil, nil
 	case "result":
@@ -184,6 +186,7 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 				Tool:        parsed.Request.ToolName,
 				Description: parsed.Request.Description,
 				Input:       parsed.Request.Input,
+				Action:      DescribeTool(parsed.Request.ToolName, parsed.Request.Input),
 			}}, nil, nil
 		}
 		subtype := ""
@@ -217,7 +220,13 @@ func assistantEvents(blocks []contentBlock, parent string) []domain.AgentEvent {
 		case "thinking":
 			events = append(events, domain.AgentThinking{Text: block.Thinking, ParentToolUseID: parent})
 		case "tool_use":
-			events = append(events, domain.ToolUse{ID: block.ID, Name: block.Name, Input: block.Input, ParentToolUseID: parent})
+			events = append(events, domain.ToolUse{
+				ID:              block.ID,
+				Name:            block.Name,
+				Input:           block.Input,
+				Action:          DescribeTool(block.Name, block.Input),
+				ParentToolUseID: parent,
+			})
 		}
 	}
 	return events
@@ -260,9 +269,9 @@ func notRunKind(meta toolResultMeta) domain.NotRunKind {
 	return ""
 }
 
-func (decoder *decoder) addStructure(result *domain.ToolResult, raw json.RawMessage) {
+func addStructure(result *domain.ToolResult, raw json.RawMessage) {
 	isObject := len(raw) > 0 && raw[0] == '{'
-	if toolName := decoder.toolNames[result.ToolUseID]; toolName == "Agent" || toolName == "Task" {
+	if result.Kind == domain.ToolSubagent {
 		if isObject {
 			result.Subagent = subagentRun(raw)
 		}
@@ -272,7 +281,7 @@ func (decoder *decoder) addStructure(result *domain.ToolResult, raw json.RawMess
 	if isObject && json.Unmarshal(raw, &structured) == nil {
 		switch {
 		case structured.Stdout != nil:
-			result.Bash = &domain.BashOutput{Stdout: *structured.Stdout, Stderr: structured.Stderr, Interrupted: structured.Interrupted}
+			result.Command = &domain.CommandOutput{Stdout: *structured.Stdout, Stderr: structured.Stderr, Interrupted: structured.Interrupted}
 		case structured.Type == "create" && structured.FilePath != "":
 			result.Edit = &domain.FileEdit{Path: structured.FilePath, Created: true, Hunks: createdHunks(structured.Content)}
 		case structured.StructuredPatch != nil && structured.FilePath != "":
@@ -280,9 +289,10 @@ func (decoder *decoder) addStructure(result *domain.ToolResult, raw json.RawMess
 		}
 		return
 	}
-	if decoder.toolNames[result.ToolUseID] == "Bash" && result.IsError {
-		if exitCode, found := exitCodeOf(result.Text); found {
-			result.Bash = &domain.BashOutput{ExitCode: exitCode}
+	if result.Kind == domain.ToolCommand && result.IsError {
+		if exitCode, output, found := exitCodeOf(result.Text); found {
+			result.Command = &domain.CommandOutput{ExitCode: exitCode}
+			result.Text = output
 		}
 	}
 }
@@ -307,15 +317,15 @@ func subagentRun(raw json.RawMessage) *domain.SubagentRun {
 }
 
 // exitCodeOf reads the "Exit code N" line Claude puts before a failed
-// command's output.
-func exitCodeOf(text string) (int, bool) {
-	firstLine, _, _ := strings.Cut(text, "\n")
+// command's merged output, and returns the output without it.
+func exitCodeOf(text string) (int, string, bool) {
+	firstLine, output, _ := strings.Cut(text, "\n")
 	digits, found := strings.CutPrefix(firstLine, "Exit code ")
 	if !found {
-		return 0, false
+		return 0, "", false
 	}
 	exitCode, err := strconv.Atoi(digits)
-	return exitCode, err == nil
+	return exitCode, output, err == nil
 }
 
 func createdHunks(content string) []domain.Hunk {

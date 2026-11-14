@@ -1,4 +1,4 @@
-package claudestream
+package claudecode
 
 import (
 	"bufio"

@@ -36,21 +36,25 @@ type AgentThinking struct {
 	ParentToolUseID string
 }
 
+// ToolUse is a tool call. Name and Input are the agent's own; Action is
+// what the call does in terms the chat understands.
 type ToolUse struct {
 	ID              string
 	Name            string
 	Input           map[string]any
+	Action          ToolAction
 	ParentToolUseID string
 }
 
-// ToolResult carries the tool's output as text, and for shell commands and
-// file changes also structured.
+// ToolResult carries the tool's output as text, and for shell commands,
+// file changes and subagents also structured.
 type ToolResult struct {
 	ToolUseID       string
+	Kind            ToolKind
 	IsError         bool
 	Text            string
 	ParentToolUseID string
-	Bash            *BashOutput
+	Command         *CommandOutput
 	Edit            *FileEdit
 	Subagent        *SubagentRun
 	NotRun          NotRunKind
@@ -65,17 +69,17 @@ const (
 	NotRunInterrupted NotRunKind = "interrupted"
 )
 
-// BashOutput is a shell command's result. Claude reports a failed command
-// only as text: then the streams are empty, ExitCode is set and the text
-// holds stdout and stderr merged.
-type BashOutput struct {
+// CommandOutput is a shell command's result. When the agent reports a
+// failed command only as text, the streams are empty, ExitCode is set and
+// the text holds stdout and stderr merged.
+type CommandOutput struct {
 	Stdout      string
 	Stderr      string
 	Interrupted bool
 	ExitCode    int
 }
 
-// FileEdit is a change Claude made to one file; a created file is all
+// FileEdit is a change the agent made to one file; a created file is all
 // added lines.
 type FileEdit struct {
 	Path    string
@@ -83,9 +87,8 @@ type FileEdit struct {
 	Hunks   []Hunk
 }
 
-// SubagentRun is how a subagent call ended. Status is Claude's, e.g.
-// "completed", or "async_launched" for a subagent that runs on in the
-// background; Report is then empty.
+// SubagentRun is how a subagent call ended. Status is the agent's own word
+// for it; a subagent that runs on in the background has no Report yet.
 type SubagentRun struct {
 	AgentType    string
 	Status       string
@@ -117,6 +120,7 @@ type PermissionRequested struct {
 	Tool        string
 	Description string
 	Input       map[string]any
+	Action      ToolAction
 }
 
 // AgentWarning is a line the agent's process wrote to stderr.
@@ -153,31 +157,18 @@ type AgentLaunch struct {
 	ResumeSessionID string
 	// SkipPermissions runs every tool without asking.
 	SkipPermissions bool
-	// SystemPrompt is appended to the agent's own.
+	// SystemPrompt is added to the agent's own.
 	SystemPrompt string
-	ExtraArgs    []string
+	// ExtraArgs go to the agent's command line as they are.
+	ExtraArgs []string
 }
 
-// Argv is the flags appended to the agent command: stream-json both ways,
-// so the caller writes messages and answers to stdin and reads events from stdout.
-func (launch AgentLaunch) Argv() []string {
-	argv := []string{
-		"-p",
-		"--input-format", "stream-json",
-		"--output-format", "stream-json",
-		"--verbose",
-		"--include-partial-messages",
-	}
-	if launch.SkipPermissions {
-		argv = append(argv, "--dangerously-skip-permissions")
-	} else {
-		argv = append(argv, "--permission-prompt-tool", "stdio")
-	}
-	if launch.SystemPrompt != "" {
-		argv = append(argv, "--append-system-prompt", launch.SystemPrompt)
-	}
-	if launch.ResumeSessionID != "" {
-		argv = append(argv, "--resume", launch.ResumeSessionID)
-	}
-	return append(argv, launch.ExtraArgs...)
+// AgentCapabilities says what an agent supports beyond sending messages.
+type AgentCapabilities struct {
+	// Resume continues an earlier session by its ID.
+	Resume bool
+	// PermissionPrompts asks before tool calls, unless SkipPermissions.
+	PermissionPrompts bool
+	// Interrupt stops a turn and keeps the session.
+	Interrupt bool
 }

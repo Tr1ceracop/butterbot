@@ -38,10 +38,7 @@ func askPermission(chatModel model, request domain.PermissionRequested) (model, 
 	return updated.(model), cmd
 }
 
-var editRequest = domain.PermissionRequested{
-	RequestID: "p1", Tool: "Edit",
-	Input: map[string]any{"file_path": "/work/api/a.go", "old_string": "teh", "new_string": "the"},
-}
+var editRequest = claudeRequest("p1", "Edit", map[string]any{"file_path": "/work/api/a.go", "old_string": "teh", "new_string": "the"})
 
 func TestEditPermissionGoesThroughTheDiffFilter(t *testing.T) {
 	chat := &fakeChat{rendered: domain.RenderedDiff{Rows: []domain.DiffRow{
@@ -90,9 +87,7 @@ func TestPermissionPreviewIsCapped(t *testing.T) {
 		fmt.Fprintf(&content, "line %d\n", index)
 	}
 	chat := &fakeChat{}
-	chatModel, _ := askPermission(newTestModel(chat), domain.PermissionRequested{
-		RequestID: "p1", Tool: "Write", Input: map[string]any{"file_path": "/work/notes.txt", "content": content.String()},
-	})
+	chatModel, _ := askPermission(newTestModel(chat), claudeRequest("p1", "Write", map[string]any{"file_path": "/work/notes.txt", "content": content.String()}))
 	view := plainView(chatModel)
 	assertContains(t, view, "notes.txt", "+ line 0", "+ line 9", "… 20 more lines")
 	if strings.Contains(view, "+ line 10") {
@@ -105,12 +100,10 @@ func TestPermissionPreviewIsCapped(t *testing.T) {
 
 func TestMultiEditPermissionPreview(t *testing.T) {
 	chat := &fakeChat{}
-	chatModel, cmd := askPermission(newTestModel(chat), domain.PermissionRequested{
-		RequestID: "p1", Tool: "MultiEdit", Input: map[string]any{"file_path": "/work/a.go", "edits": []any{
-			map[string]any{"old_string": "one", "new_string": "1"},
-			map[string]any{"old_string": "two\n", "new_string": "2\n"},
-		}},
-	})
+	chatModel, cmd := askPermission(newTestModel(chat), claudeRequest("p1", "MultiEdit", map[string]any{"file_path": "/work/a.go", "edits": []any{
+		map[string]any{"old_string": "one", "new_string": "1"},
+		map[string]any{"old_string": "two\n", "new_string": "2\n"},
+	}}))
 	renderPreviews(t, chatModel, cmd)
 	want := domain.FileChange{Path: "a.go", Before: "one\ntwo\n", After: "1\n2\n"}
 	if len(chat.changes) != 1 || chat.changes[0] != want {

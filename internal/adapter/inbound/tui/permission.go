@@ -26,14 +26,11 @@ func (chatModel *model) requestPermissionPreview() tea.Cmd {
 		return nil
 	}
 	request := chatModel.permissions[0]
-	if !isFileChange(request.Tool) {
-		return nil
-	}
 	key := permissionKey(request)
 	if _, requested := chatModel.changes[key]; requested {
 		return nil
 	}
-	change, known := inputChange(request.Tool, request.Input, chatModel.transcript.rootDir)
+	change, known := inputChange(request.Action, chatModel.transcript.rootDir)
 	if !known {
 		return nil
 	}
@@ -65,7 +62,7 @@ func (chatModel model) permissionView() string {
 // diff filter renders it, plain while that is pending or failed; other
 // tools' input as key/values.
 func (chatModel model) permissionPreview(request domain.PermissionRequested, width int) []string {
-	change, isChange := inputChange(request.Tool, request.Input, chatModel.transcript.rootDir)
+	change, isChange := inputChange(request.Action, chatModel.transcript.rootDir)
 	if !isChange {
 		var lines []string
 		for _, key := range slices.Sorted(maps.Keys(request.Input)) {

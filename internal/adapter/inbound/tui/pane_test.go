@@ -53,7 +53,7 @@ func sessionModel(chat *fakeChat, width int) model {
 		called("e1", "Edit", map[string]any{"file_path": "/work/api/x.go", "old_string": "old", "new_string": "new"}),
 		finishedAfter("e1", 0, domain.ToolFinished{Edit: edit}),
 		called("b1", "Bash", map[string]any{"command": "go test ./...\ngo vet ./...", "description": "Run the tests"}),
-		finishedAfter("b1", 1200*time.Millisecond, domain.ToolFinished{Bash: &domain.BashOutput{Stdout: "ok  pkg", Stderr: "warning: x"}}),
+		finishedAfter("b1", 1200*time.Millisecond, domain.ToolFinished{Command: &domain.CommandOutput{Stdout: "ok  pkg", Stderr: "warning: x"}}),
 		domain.EntryAdded{Entry: domain.AgentReply{Text: "second answer"}},
 		called("a1", "Agent", map[string]any{"subagent_type": "Explore", "description": "find callers", "prompt": "Find every caller."}),
 		calledBy("a1", "s1", "Grep"), calledBy("a1", "s2", "Read"),
@@ -271,7 +271,7 @@ func TestBashDetail(t *testing.T) {
 
 	chatModel = apply(chatModel,
 		called("b2", "Bash", map[string]any{"command": "false"}),
-		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "b2", IsError: true, Output: "Exit code 2\nout\nerr", Bash: &domain.BashOutput{ExitCode: 2}, Truncated: true}},
+		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "b2", IsError: true, Output: "out\nerr", Command: &domain.CommandOutput{ExitCode: 2}, Truncated: true}},
 	)
 	failed := detailOf(t, chatModel, "b2")
 	assertContains(t, failed, "✗ Bash · failed", "── output ──", "─\nout\nerr\n──", "── exit 2 ──", "… cut at 64 KB")
@@ -388,7 +388,7 @@ func TestSubagentDetail(t *testing.T) {
 func TestFullScreenDetailAndScrolling(t *testing.T) {
 	chatModel := apply(resized(newTestModel(&fakeChat{}), 160, 20),
 		called("b1", "Bash", map[string]any{"command": "seq 100"}),
-		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "b1", Bash: &domain.BashOutput{Stdout: strings.Repeat("line\n", 99) + "last"}}},
+		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "b1", Command: &domain.CommandOutput{Stdout: strings.Repeat("line\n", 99) + "last"}}},
 	)
 	chatModel, _ = press(t, chatModel, ctrlO, enterKey)
 	view := plainView(chatModel)

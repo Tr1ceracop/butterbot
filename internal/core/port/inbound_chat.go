@@ -40,6 +40,8 @@ type Chat interface {
 
 type ChatSession interface {
 	Workspace() domain.Workspace
+	// Capabilities are the agent's.
+	Capabilities() domain.AgentCapabilities
 	// History is the log of earlier runs of a resumed session.
 	History() []domain.ChatEntry
 	// Updates ends with domain.AgentStopped and is then closed.
@@ -50,7 +52,8 @@ type ChatSession interface {
 	// it assigns the comments' IDs.
 	SendReview(ctx context.Context, comments []domain.ReviewComment, text string) error
 	AnswerPermission(ctx context.Context, requestID string, decision domain.PermissionDecision) error
-	// Interrupt stops the current turn and drops queued messages.
+	// Interrupt stops the current turn and drops queued messages; an agent
+	// without the Interrupt capability only loses the queue.
 	Interrupt(ctx context.Context) error
 	// Turns lists the session's turns so far, history included.
 	Turns() []domain.Turn
@@ -63,7 +66,7 @@ type ChatSession interface {
 	// HostDiffView is the command for `git diff` through the host's pager;
 	// it needs target.Repo. sideBySide may fail with domain.ErrNoSideBySide.
 	HostDiffView(ctx context.Context, scope DiffScope, target DiffTarget, sideBySide bool) (domain.HostCommand, error)
-	// RenderChange colours an uncommitted edit, e.g. an Edit/Write permission preview.
+	// RenderChange colours an uncommitted edit, e.g. a permission preview.
 	RenderChange(ctx context.Context, change domain.FileChange) (domain.RenderedDiff, error)
 	// Close interrupts a running turn, stops the agent and releases the session.
 	Close() error

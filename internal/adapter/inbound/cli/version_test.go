@@ -15,7 +15,7 @@ func TestVersionFlagPrintsTheLinkedVersion(t *testing.T) {
 	command := New(func(context.Context, Settings) (port.Chat, error) {
 		opened = true
 		return nil, nil
-	}, Build{Version: "v1.2.3"})
+	}, Build{Version: "v1.2.3"}, []string{"claude"})
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetArgs([]string{"--version"})

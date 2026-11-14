@@ -42,7 +42,7 @@ func New(dependencies Dependencies) *Service {
 }
 
 // Open resumes the newest session no other process holds, unless New is
-// set. ctx bounds the agent process.
+// set or the agent cannot resume. ctx bounds the agent process.
 func (service *Service) Open(ctx context.Context, options port.ChatOptions) (port.ChatSession, error) {
 	workspace, err := service.dependencies.Workspace.Workspace(ctx)
 	if err != nil {
@@ -51,8 +51,9 @@ func (service *Service) Open(ctx context.Context, options port.ChatOptions) (por
 	if len(workspace.Repos) == 0 && options.Warnings != nil {
 		_, _ = io.WriteString(options.Warnings, "no git repo in "+workspace.Root+"; turns have no diffs\n")
 	}
+	capabilities := service.dependencies.Launcher.Capabilities()
 	claim := sessionClaim{release: func() error { return nil }}
-	if !options.New {
+	if !options.New && capabilities.Resume {
 		if claim, err = service.claimLatest(); err != nil {
 			return nil, err
 		}
@@ -72,7 +73,7 @@ func (service *Service) Open(ctx context.Context, options port.ChatOptions) (por
 	if err != nil {
 		return nil, errors.Join(err, claim.release())
 	}
-	return startSession(service.dependencies, workspace, agent, claim, history), nil
+	return startSession(service.dependencies, workspace, agent, capabilities, claim, history), nil
 }
 
 type sessionClaim struct {

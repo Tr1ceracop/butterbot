@@ -5,6 +5,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 )
 
 // splitMinWidth is the narrowest terminal that shows chat and pane side by
@@ -136,13 +138,13 @@ func (chatModel *model) syncPane() {
 	}
 }
 
-// requestChange renders the selected Edit/Write call's diff once it ended.
+// requestChange renders the selected edit or write call's diff once it ended.
 func (chatModel *model) requestChange() tea.Cmd {
 	if !chatModel.pane.open || chatModel.pane.tab != toolsTab {
 		return nil
 	}
 	call := chatModel.selectedCall()
-	if call == nil || !isFileChange(call.called.Name) || call.status() == callRunning {
+	if call == nil || (call.kind() != domain.ToolEdit && call.kind() != domain.ToolWrite) || call.status() == callRunning {
 		return nil
 	}
 	if _, requested := chatModel.changes[call.called.ID]; requested {
@@ -220,9 +222,9 @@ func (chatModel *model) handleToolsKey(keystroke string) tea.Cmd {
 			chatModel.expand(call, false)
 		}
 	case "y":
-		if call.called.Name == "Bash" {
+		if call.kind() == domain.ToolCommand {
 			chatModel.notice = "command copied"
-			return tea.SetClipboard(inputText(call, "command"))
+			return tea.SetClipboard(call.commandCall().Command)
 		}
 	}
 	return nil

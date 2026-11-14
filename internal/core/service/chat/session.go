@@ -22,6 +22,7 @@ type session struct {
 	dependencies Dependencies
 	workspace    domain.Workspace
 	agent        port.AgentSession
+	capabilities domain.AgentCapabilities
 	history      []domain.ChatEntry
 	updates      chan domain.ChatUpdate
 	wake         chan struct{}
@@ -62,7 +63,7 @@ type answeredCommand struct{ entry domain.PermissionAnswered }
 var _ port.ChatSession = (*session)(nil)
 
 func startSession(dependencies Dependencies, workspace domain.Workspace, agent port.AgentSession,
-	claim sessionClaim, history []domain.ChatEntry) *session {
+	capabilities domain.AgentCapabilities, claim sessionClaim, history []domain.ChatEntry) *session {
 	turns := domain.TurnsOf(history)
 	nextTurn := 1
 	if len(turns) > 0 {
@@ -72,6 +73,7 @@ func startSession(dependencies Dependencies, workspace domain.Workspace, agent p
 		dependencies: dependencies,
 		workspace:    workspace,
 		agent:        agent,
+		capabilities: capabilities,
 		history:      history,
 		updates:      make(chan domain.ChatUpdate, 64),
 		wake:         make(chan struct{}, 1),
@@ -87,9 +89,10 @@ func startSession(dependencies Dependencies, workspace domain.Workspace, agent p
 	return session
 }
 
-func (session *session) Workspace() domain.Workspace       { return session.workspace }
-func (session *session) History() []domain.ChatEntry       { return session.history }
-func (session *session) Updates() <-chan domain.ChatUpdate { return session.updates }
+func (session *session) Workspace() domain.Workspace            { return session.workspace }
+func (session *session) Capabilities() domain.AgentCapabilities { return session.capabilities }
+func (session *session) History() []domain.ChatEntry            { return session.history }
+func (session *session) Updates() <-chan domain.ChatUpdate      { return session.updates }
 
 func (session *session) Turns() []domain.Turn {
 	session.mutex.Lock()
@@ -130,6 +133,9 @@ func (session *session) AnswerPermission(ctx context.Context, requestID string, 
 
 func (session *session) Interrupt(ctx context.Context) error {
 	session.post(interruptCommand{})
+	if !session.capabilities.Interrupt {
+		return nil
+	}
 	return session.agent.Interrupt(ctx)
 }
 
@@ -205,8 +211,10 @@ func (session *session) handleInbox(ctx context.Context) bool {
 			session.closing = true
 			session.queue = nil
 			if session.current != nil {
-				if err := session.agent.Interrupt(ctx); err != nil {
-					session.warn("interrupting the agent: " + err.Error())
+				if session.capabilities.Interrupt {
+					if err := session.agent.Interrupt(ctx); err != nil {
+						session.warn("interrupting the agent: " + err.Error())
+					}
 				}
 				time.AfterFunc(session.dependencies.CloseGrace, func() { session.post(closeGraceOverCommand{}) })
 			}
@@ -238,7 +246,7 @@ func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent
 	case domain.ToolUse:
 		startedAt := session.dependencies.Now()
 		session.toolStarts[event.ID] = startedAt
-		session.log(domain.ToolCalled{ID: event.ID, Name: event.Name, Input: event.Input, ParentToolUseID: event.ParentToolUseID, At: startedAt})
+		session.log(domain.ToolCalled{ID: event.ID, Name: event.Name, Input: event.Input, Action: event.Action, ParentToolUseID: event.ParentToolUseID, At: startedAt})
 	case domain.ToolResult:
 		startedAt := session.toolStarts[event.ToolUseID]
 		delete(session.toolStarts, event.ToolUseID)

@@ -11,7 +11,7 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
 
-// renderedChange is an Edit/Write call's diff through the host's diff
+// renderedChange is an edit or write call's diff through the host's diff
 // filter; pending until changeRenderedMsg arrives.
 type renderedChange struct {
 	pending bool
@@ -25,11 +25,14 @@ type changeRenderedMsg struct {
 	err    error
 }
 
-func isFileChange(toolName string) bool {
-	return toolName == "Edit" || toolName == "MultiEdit" || toolName == "Write"
+// hasChange reports whether the call's change is known: reported by the
+// agent, or asked for in the call's input.
+func hasChange(call *toolCall) bool {
+	_, known := changeOf(call, "")
+	return known
 }
 
-// changeOf rebuilds the call's change: from the patch Claude reported,
+// changeOf rebuilds the call's change: from the patch the agent reported,
 // else from the call's input, e.g. for a denied call.
 func changeOf(call *toolCall, rootDir string) (domain.FileChange, bool) {
 	if call.finished != nil && call.finished.Edit != nil {
@@ -38,45 +41,36 @@ func changeOf(call *toolCall, rootDir string) (domain.FileChange, bool) {
 		change.Before, change.After = sidesOf(edit.Hunks)
 		return change, true
 	}
-	return inputChange(call.called.Name, call.called.Input, rootDir)
+	return inputChange(call.called.Action, rootDir)
 }
 
-// inputChange is the change a tool's input asks for. A MultiEdit shows its
-// edits' old and new strings one after another, not the whole file.
-func inputChange(toolName string, input map[string]any, rootDir string) (domain.FileChange, bool) {
-	path, _ := input["file_path"].(string)
-	if path == "" {
+// inputChange is the change an edit or write asks for. Several edits show
+// their old and new texts one after another, not the whole file.
+func inputChange(action domain.ToolAction, rootDir string) (domain.FileChange, bool) {
+	proposed := action.Change
+	if action.Path == "" || proposed == nil {
 		return domain.FileChange{}, false
 	}
-	change := domain.FileChange{Path: relativePath(path, rootDir)}
-	switch toolName {
-	case "Edit":
-		before, _ := input["old_string"].(string)
-		after, _ := input["new_string"].(string)
-		change.Before, change.After = endLine(before), endLine(after)
-		return change, true
-	case "MultiEdit":
-		edits, _ := input["edits"].([]any)
-		var befores, afters []string
-		for _, rawEdit := range edits {
-			edit, _ := rawEdit.(map[string]any)
-			before, _ := edit["old_string"].(string)
-			after, _ := edit["new_string"].(string)
-			befores = append(befores, strings.TrimSuffix(before, "\n"))
-			afters = append(afters, strings.TrimSuffix(after, "\n"))
-		}
-		if len(edits) == 0 {
-			return domain.FileChange{}, false
-		}
-		change.Before = strings.Join(befores, "\n") + "\n"
-		change.After = strings.Join(afters, "\n") + "\n"
-		return change, true
-	case "Write":
-		change.After, _ = input["content"].(string)
+	change := domain.FileChange{Path: relativePath(action.Path, rootDir)}
+	switch {
+	case action.Kind == domain.ToolWrite:
+		change.After = proposed.Content
 		change.Created = true
 		return change, true
+	case action.Kind != domain.ToolEdit || len(proposed.Edits) == 0:
+		return domain.FileChange{}, false
+	case len(proposed.Edits) == 1:
+		change.Before, change.After = endLine(proposed.Edits[0].Old), endLine(proposed.Edits[0].New)
+		return change, true
 	}
-	return domain.FileChange{}, false
+	var befores, afters []string
+	for _, edit := range proposed.Edits {
+		befores = append(befores, strings.TrimSuffix(edit.Old, "\n"))
+		afters = append(afters, strings.TrimSuffix(edit.New, "\n"))
+	}
+	change.Before = strings.Join(befores, "\n") + "\n"
+	change.After = strings.Join(afters, "\n") + "\n"
+	return change, true
 }
 
 // endLine ends an edit's text with a newline: its strings are usually

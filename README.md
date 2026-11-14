@@ -48,7 +48,7 @@ into `develop` (no cherry-picks).
 ## Usage
 
 ```
-butterbot [--dir DIR] [--state DIR] [--new] [--yolo] [-- claude args…]
+butterbot [--dir DIR] [--state DIR] [--new] [--yolo] [--agent-type claude] [-- claude args…]
 butterbot [flags] --agent -- agent command…
 ```
 
@@ -58,6 +58,7 @@ butterbot [flags] --agent -- agent command…
 | `--state DIR` | keep sessions and snapshots in DIR instead of `<root>/.butterbot` |
 | `--new` | start a new session instead of resuming the newest free one |
 | `--yolo` | skip permission prompts (`--dangerously-skip-permissions`) |
+| `--agent-type TYPE` | the agent: `claude` (Claude Code, default; the only one so far) |
 | `--agent` | the arguments after `--` are the agent command, run instead of `claude` |
 
 Without `--agent`, arguments after `--` are appended to claude's command line
@@ -99,6 +100,11 @@ out, `--permission-prompt-tool stdio` or `--dangerously-skip-permissions`,
   base with the default branch (`origin/HEAD`, else `main`, else `master`)
   against a fresh snapshot. For display, git's coloured diff goes through your
   `interactive.diffFilter` (e.g. `delta --color-only`), as `git add -p` does.
+- **Agents.** butterbot talks to the agent through a port; an adapter per
+  agent type builds its command line, reads its output and maps its tool
+  names to kinds (read, edit, write, command, search, fetch, web search,
+  subagent, MCP, other), which the chat and panes show. Claude Code is the
+  only adapter.
 - **Review comments** go to the agent as `<review_comment>` blocks with the
   file, line range, turn and diff lines; their format is explained once in the
   system prompt.

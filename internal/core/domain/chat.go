@@ -47,6 +47,7 @@ type ToolCalled struct {
 	ID              string
 	Name            string
 	Input           map[string]any
+	Action          ToolAction
 	ParentToolUseID string
 	At              time.Time
 }
@@ -58,7 +59,7 @@ type ToolFinished struct {
 	ToolUseID string
 	IsError   bool
 	Output    string
-	Bash      *BashOutput
+	Command   *CommandOutput
 	Edit      *FileEdit
 	Subagent  *SubagentRun
 	NotRun    NotRunKind
@@ -102,13 +103,13 @@ func NewToolFinished(result ToolResult, started, finished time.Time) ToolFinishe
 	var cut bool
 	entry.Output, cut = limitText(result.Text)
 	entry.Truncated = entry.Truncated || cut
-	if result.Bash != nil {
-		bash := *result.Bash
-		bash.Stdout, cut = limitText(bash.Stdout)
+	if result.Command != nil {
+		command := *result.Command
+		command.Stdout, cut = limitText(command.Stdout)
 		entry.Truncated = entry.Truncated || cut
-		bash.Stderr, cut = limitText(bash.Stderr)
+		command.Stderr, cut = limitText(command.Stderr)
 		entry.Truncated = entry.Truncated || cut
-		entry.Bash = &bash
+		entry.Command = &command
 	}
 	if result.Edit != nil {
 		edit := *result.Edit
