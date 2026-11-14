@@ -50,7 +50,7 @@ const examples = `  butterbot
   butterbot --dir ~/src/api --yolo
   butterbot --state /tmp/state --agent -- podman exec -i -w "$PWD" sandbox claude`
 
-func New(newChat ChatFactory) *cobra.Command {
+func New(newChat ChatFactory, version string) *cobra.Command {
 	var settings Settings
 	var newSession, yolo, agentCommand bool
 	command := &cobra.Command{
@@ -58,6 +58,7 @@ func New(newChat ChatFactory) *cobra.Command {
 		Short:        "A terminal front end for coding agents",
 		Long:         longHelp,
 		Example:      examples,
+		Version:      buildVersionText(version),
 		SilenceUsage: true,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if dash := cmd.ArgsLenAtDash(); dash > 0 || dash < 0 && len(args) > 0 {
@@ -79,6 +80,7 @@ func New(newChat ChatFactory) *cobra.Command {
 		},
 	}
 	command.CompletionOptions.DisableDefaultCmd = true
+	command.SetVersionTemplate("{{.Version}}")
 	flags := command.Flags()
 	flags.StringVar(&settings.Dir, "dir", "", "workspace root (default: found from the working directory)")
 	flags.StringVar(&settings.StateDir, "state", "", "state directory (default: <root>/.butterbot)")

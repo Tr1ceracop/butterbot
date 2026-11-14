@@ -18,6 +18,18 @@ nix profile install git+https://git.tr1ceracop.de/gitea_admin/butterbot
 The flake also has `overlays.default` (adds `pkgs.butterbot`). butterbot needs
 `git` and the agent (`claude`) on `PATH`.
 
+## Versions and releases
+
+`develop` holds ongoing work; `main` holds releases, tagged `vX.Y.Z`. Pushing a
+tag runs `.forgejo/workflows/release.yml`: tests, linux binaries (amd64, arm64)
+with the tag baked in, and a Forgejo release with the commits since the previous
+tag as changelog.
+
+`butterbot --version` prints the version, commit, date and Go version. Release
+binaries carry the tag; `nix build` carries the commit (`self.shortRev`, as
+flakes cannot run `git describe`); `go build`/`go install` fall back to the
+version Go stamps from git.
+
 ## Usage
 
 ```

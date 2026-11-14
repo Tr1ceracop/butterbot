@@ -1,0 +1,68 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+env:
+  # Job containers are unprivileged, so the Nix build sandbox cannot set up its namespaces.
+  NIX_CONFIG: |
+    experimental-features = nix-command flakes
+    sandbox = false
+  # Internal service: no ingress hairpin, no external TLS.
+  FORGEJO_URL: http://forgejo-http.forgejo.svc.cluster.local:3000
+  REPOSITORY: ${{ github.repository }}
+  TAG: ${{ github.ref_name }}
+  TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+jobs:
+  release:
+    runs-on: docker
+    container:
+      image: nixos/nix:2.35.4
+    steps:
+      # actions/checkout needs node, which the nix image lacks; full history and tags for git describe.
+      - name: Checkout
+        run: |
+          git init -q .
+          git remote add origin "$FORGEJO_URL/$REPOSITORY.git"
+          git fetch -q --tags origin
+          git checkout -q --detach "refs/tags/$TAG"
+          git log -1 --format='%H %s'
+      - name: Test
+        run: nix develop -c go test ./...
+      - name: Build
+        run: |
+          version=$(git describe --tags --always --dirty)
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch nix develop -c go build -trimpath \
+              -ldflags "-s -w -X git.tr1ceracop.de/gitea_admin/butterbot/internal/app.Version=$version" \
+              -o "dist/butterbot-$TAG-linux-$arch" ./cmd/butterbot
+          done
+          "./dist/butterbot-$TAG-linux-amd64" --version
+      - name: Changelog
+        run: |
+          if previous=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null); then
+            range="$previous..$TAG"
+          else
+            range="$TAG"
+          fi
+          {
+            echo "## Changelog"
+            echo
+            git log --no-merges --format='- %s (%h)' "$range"
+          } > CHANGELOG.md
+          cat CHANGELOG.md
+      - name: Release
+        shell: nix shell nixpkgs#bash nixpkgs#curl nixpkgs#jq -c bash -euo pipefail {0}
+        run: |
+          api="$FORGEJO_URL/api/v1/repos/$REPOSITORY/releases"
+          release_id=$(jq -n --arg tag "$TAG" --rawfile body CHANGELOG.md \
+              '{tag_name: $tag, name: "Release \($tag)", body: $body}' \
+            | curl -fsS -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" --data @- "$api" \
+            | jq -r .id)
+          for binary in dist/*; do
+            curl -fsS -X POST -H "Authorization: token $TOKEN" \
+              -F "attachment=@$binary" "$api/$release_id/assets?name=$(basename "$binary")" > /dev/null
+          done
+          echo "released $TAG as release $release_id"

@@ -9,12 +9,15 @@
   }: let
     systems = ["x86_64-linux" "aarch64-linux"];
     forAllSystems = function: nixpkgs.lib.genAttrs systems (system: function nixpkgs.legacyPackages.${system});
+    # Flakes cannot run git describe; tagged release binaries come from the release workflow.
+    version = self.shortRev or self.dirtyShortRev or "dev";
   in {
     packages = forAllSystems (pkgs: {
       default = pkgs.buildGoModule {
         pname = "butterbot";
-        version = "0.1.0";
+        inherit version;
         src = self;
+        ldflags = ["-s" "-w" "-X git.tr1ceracop.de/gitea_admin/butterbot/internal/app.Version=${version}"];
         vendorHash = "sha256-qQJGAPNDX9sUK8wSW0lidZDLHs0tFGu7q8MAtO+6AlY=";
         nativeCheckInputs = [pkgs.git];
         meta.mainProgram = "butterbot";

@@ -15,8 +15,11 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/service/chat"
 )
 
+// Version is set at link time: -ldflags "-X git.tr1ceracop.de/gitea_admin/butterbot/internal/app.Version=v1.2.3".
+var Version = "(dev)"
+
 func Run(ctx context.Context) error {
-	return cli.New(openChat).ExecuteContext(ctx)
+	return cli.New(openChat, Version).ExecuteContext(ctx)
 }
 
 // ExitCode passes on the exit status of a process butterbot ran.
