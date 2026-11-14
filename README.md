@@ -3,3 +3,143 @@
 ![butterbot](docs/mascot.png)
 
 A terminal front end for coding agents.
+
+butterbot runs Claude Code (`claude -p` over stream-json) in a directory and
+shows the chat, every tool call, a diff per turn and the whole branch, and lets
+you comment on diff lines; the comments go back to the agent.
+
+## Install
+
+```bash
+nix run git+https://git.tr1ceracop.de/gitea_admin/butterbot
+nix profile install git+https://git.tr1ceracop.de/gitea_admin/butterbot
+```
+
+The flake also has `overlays.default` (adds `pkgs.butterbot`). butterbot needs
+`git` and the agent (`claude`) on `PATH`.
+
+## Usage
+
+```
+butterbot [--dir DIR] [--state DIR] [--new] [--yolo] [-- claude args…]
+butterbot [flags] --agent -- agent command…
+```
+
+| Flag | Does |
+|------|------|
+| `--dir DIR` | workspace root (default: see below) |
+| `--state DIR` | keep sessions and snapshots in DIR instead of `<root>/.butterbot` |
+| `--new` | start a new session instead of resuming the newest free one |
+| `--yolo` | skip permission prompts (`--dangerously-skip-permissions`) |
+| `--agent` | the arguments after `--` are the agent command, run instead of `claude` |
+
+Without `--agent`, arguments after `--` are appended to claude's command line
+(`butterbot -- --model haiku`). With `--agent` they replace `claude`, e.g. a
+wrapper that runs it in a container:
+
+```bash
+butterbot --state /tmp/bb --agent -- podman exec -i -w "$PWD" sandbox claude
+```
+
+butterbot appends its own flags to the agent command (`-p`, stream-json in and
+out, `--permission-prompt-tool stdio` or `--dangerously-skip-permissions`,
+`--append-system-prompt`, `--resume`), then the claude args. It needs a terminal.
+
+## How it works
+
+- **Workspace.** The root is `--dir`, else the nearest directory from the
+  working directory up that holds a `.butterbot/` (the search stops at `$HOME`),
+  else the git top level, else the working directory. The agent always runs in
+  the root, as Claude keys sessions by working directory. The workspace's repos
+  are the root if it is a git repo, else the git repos directly below it: start
+  once in the parent of several repos, and later runs find it from any of them.
+- **State.** `.butterbot/` (or `--state`) holds `sessions/<session>.jsonl` plus
+  a `.lock` and `snapshots/<repo>.git`. It contains a `.gitignore` of `*`, so it
+  never shows in `git status`.
+- **Sessions.** Claude owns them. butterbot resumes the newest session no other
+  butterbot holds (`flock` on `<session>.lock`); `--new` starts a fresh one. The
+  session log keeps what Claude's transcript does not: tool output (up to
+  64 KB per call), turn records with snapshots and stats, review comments,
+  permission answers. A resumed session renders its history from it.
+- **Snapshots.** Before each message and after each turn, every repo is
+  committed into `snapshots/<repo>.git`, a bare repo with alternates to the
+  repo's own objects, through a private index (`add --all`, `write-tree`,
+  `commit-tree -p HEAD`, ref `refs/butterbot/<workspace>/<commit>`). The repo's
+  index and branch stay untouched, and changes made by shell commands are caught.
+- **Diffs.** A turn diffs its two snapshots; the branch view diffs the merge
+  base with the default branch (`origin/HEAD`, else `main`, else `master`)
+  against a fresh snapshot. For display, git's coloured diff goes through your
+  `interactive.diffFilter` (e.g. `delta --color-only`), as `git add -p` does.
+- **Review comments** go to the agent as `<review_comment>` blocks with the
+  file, line range, turn and diff lines; their format is explained once in the
+  system prompt.
+
+## Screen
+
+```
+api · feat/login · sonnet-4-5                                                turn 3 · idle
+› fix the login redirect                  │[Tools]  Changes ──────────────────────────────────
+                                          │turn 3
+⚙ Read 2 files, edited 1, ran 1 cmd  ◂    │  ✓ Read   auth/login.go
+The redirect lost the original path. …    │  ✓ Edit   auth/login.go                    +10 −3
+── turn 3 · 8.2s · 2 files +12 −4 ──      │  ✓ Bash   go test ./auth/...                 1.2s
+                                          │───────────────────────────────────────────────────
+                                          │✓ Bash · done · 1.2s
+› _                                       │$ go test ./auth/...
+j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes · shift+tab input · esc close
+```
+
+- **Header:** workspace · branch · model; right: turn and state (idle, working,
+  thinking, waiting for permission, stopped).
+- **Chat:** your messages (`›`), the agent's replies (Markdown once complete),
+  review comments as cards, warnings (`!`), and a permission box above the input
+  (Bash command, Edit/Write as a diff; `y`/`n`).
+- **Tool groups:** consecutive tool calls form one `⚙` line. Marks: `✗` failed,
+  `⊘` denied, `■` interrupted. A subagent's own calls stay out of the chat.
+- **Right pane:** hidden by default. **Tools** lists every call by turn, with the
+  selected call's detail below (command and output, edits as diffs, a
+  subagent's calls and report). **Changes** lists changed files by repo with the
+  selected file's diff below, for one turn (`turn 3 of 5`) or the branch.
+
+To review: `ctrl+d`, move into the diff, `v` to start a selection, `j`/`k` to
+extend it, `c` to comment, `enter` sends it; commented lines get `●`.
+
+## Keys
+
+| Key | Input focused | Pane focused |
+|-----|---------------|--------------|
+| `enter` | send | Tools: detail full screen; Changes: into the diff |
+| `shift+enter`, `alt+enter`, `ctrl+j` | newline | newline in the comment editor |
+| `esc` | interrupt the running turn | one step back, then close the pane |
+| `ctrl+o` / `ctrl+d` | open the pane on Tools / Changes | — |
+| `tab` | focus the pane, if open | switch tab |
+| `shift+tab` | — | focus the input (the pane stays open) |
+| `pgup` / `pgdown` | scroll the chat | scroll the detail / diff |
+| `ctrl+home` / `ctrl+end` | chat top / newest | — |
+| `y` / `n` | answer a permission prompt | — |
+| `alt+m` | toggle mouse mode | same |
+| `ctrl+c` | clear the input; twice quits | same |
+
+Tools tab: `j`/`k` select a call, `l`/`h` expand / collapse a subagent, `y`
+copies a Bash command (OSC 52).
+
+Changes tab:
+
+| Key | File list | Diff |
+|-----|-----------|------|
+| `j` / `k` | select a file | move the cursor; extend a selection |
+| `enter` / `l` | into the diff | — |
+| `h` / `esc` | — | back to the files |
+| `g` / `G` | — | top / bottom |
+| `t` | toggle turn / branch | same |
+| `[` / `]` | earlier / later turn | same |
+| `r` | reload | same |
+| `v` / `c` | — | start a selection / comment |
+| `D` / `S` | full host view / side by side | same |
+
+`D` suspends the TUI and runs `git diff` on the snapshots with your pager; `S`
+does the same side by side (delta only).
+
+Mouse mode is off by default, so the terminal's text selection works. With
+`alt+m`, clicks on a `⚙` or turn line open the pane there, clicks in the pane
+select tabs, calls, files and lines, and the wheel scrolls.

@@ -1,0 +1,282 @@
+package tui
+
+import (
+	tea "charm.land/bubbletea/v2"
+)
+
+const wheelLines = 3
+
+type screenArea int
+
+const (
+	noArea screenArea = iota
+	transcriptArea
+	inputArea
+	paneArea
+	fullDetailArea
+)
+
+// pointer is a screen cell resolved to the part drawn there; column and
+// row count from that part's top left corner.
+type pointer struct {
+	area   screenArea
+	column int
+	row    int
+}
+
+// pointerAt follows bodyView's layout; the body starts below the header.
+func (chatModel model) pointerAt(column, row int) pointer {
+	bodyRow := row - 1
+	if bodyRow < 0 || bodyRow >= chatModel.bodyHeight() {
+		return pointer{}
+	}
+	switch {
+	case chatModel.paneHasKeys() && chatModel.pane.fullscreen:
+		return pointer{area: fullDetailArea, column: column, row: bodyRow}
+	case chatModel.split():
+		chatWidth := chatModel.chatWidth()
+		if column < chatWidth {
+			return chatModel.chatPointer(column, bodyRow)
+		}
+		if column > chatWidth {
+			return pointer{area: paneArea, column: column - chatWidth - 1, row: bodyRow}
+		}
+		return pointer{}
+	case chatModel.paneHasKeys():
+		return pointer{area: paneArea, column: column, row: bodyRow}
+	}
+	return chatModel.chatPointer(column, bodyRow)
+}
+
+func (chatModel model) chatPointer(column, bodyRow int) pointer {
+	switch {
+	case bodyRow < chatModel.viewport.Height():
+		return pointer{area: transcriptArea, column: column, row: bodyRow}
+	case bodyRow >= chatModel.viewport.Height()+chatModel.promptHeight():
+		return pointer{area: inputArea, column: column, row: bodyRow}
+	}
+	return pointer{}
+}
+
+// itemAt is the transcript item on a viewport row, -1 for none.
+func (chatModel model) itemAt(viewportRow int) int {
+	line := chatModel.viewport.YOffset() + viewportRow
+	starts := chatModel.itemStarts
+	for index := 0; index+1 < len(starts); index++ {
+		if line >= starts[index] && line < starts[index+1] {
+			return index
+		}
+	}
+	return -1
+}
+
+// paneRegion is a part of the pane below its tab bar.
+type paneRegion int
+
+const (
+	noRegion paneRegion = iota
+	tabBarRegion
+	listRegion
+	detailRegion
+)
+
+// paneRegionAt tells what a pane row shows; for the list and the detail it
+// also gives the row within them.
+func (chatModel model) paneRegionAt(row int) (paneRegion, int) {
+	if row == 0 {
+		return tabBarRegion, 0
+	}
+	var rowCount int
+	if chatModel.pane.tab == toolsTab {
+		rows, index := chatModel.selection()
+		if index < 0 {
+			return noRegion, 0
+		}
+		rowCount = len(rows)
+	} else {
+		loaded := chatModel.shownDiff()
+		if chatModel.emptyReason() != "" || loaded == nil || loaded.pending || loaded.err != nil || len(loaded.diffs) == 0 {
+			return noRegion, 0
+		}
+		rowCount = len(changeRows(loaded.diffs))
+	}
+	listHeight, _ := paneHeights(chatModel.bodyHeight(), rowCount)
+	switch {
+	case row <= listHeight:
+		return listRegion, row - 1
+	case row > listHeight+1:
+		return detailRegion, row - listHeight - 2
+	}
+	return noRegion, 0
+}
+
+func (chatModel *model) click(column, row int) {
+	chatModel.notice = ""
+	target := chatModel.pointerAt(column, row)
+	switch target.area {
+	case transcriptArea:
+		chatModel.clickItem(chatModel.itemAt(target.row))
+	case inputArea:
+		if chatModel.pane.focused {
+			chatModel.pane.focused = false
+			chatModel.layout(false)
+		}
+	case paneArea:
+		chatModel.pane.focused = true
+		chatModel.clickPane(target.column, target.row)
+		chatModel.layout(false)
+	}
+}
+
+// clickItem opens the Tools tab on a group's first call, or the Changes
+// tab on a turn.
+func (chatModel *model) clickItem(itemIndex int) {
+	if itemIndex < 0 {
+		return
+	}
+	clicked := chatModel.transcript.items[itemIndex]
+	switch clicked.kind {
+	case groupItem:
+		if len(clicked.group.calls) == 0 {
+			return
+		}
+		chatModel.openPane(toolsTab)
+		chatModel.pane.selectedID = clicked.group.calls[0].called.ID
+	case turnItem:
+		chatModel.openPane(changesTab)
+		chatModel.showTurn(clicked.turn.Index)
+	default:
+		return
+	}
+	chatModel.layout(true)
+}
+
+func (chatModel *model) showTurn(turnIndex int) {
+	state := &chatModel.diffPane
+	if state.review.active() {
+		chatModel.notice = "finish or cancel the selection first"
+		return
+	}
+	turns := chatModel.chat.Turns()
+	latest := len(turns) > 0 && turns[len(turns)-1].Index == turnIndex
+	state.scope = changesScope{turn: turnIndex, latest: latest}
+	state.linesFocused = false
+	if state.branchStale {
+		chatModel.advanceBranch()
+	}
+}
+
+func (chatModel *model) clickPane(column, row int) {
+	region, regionRow := chatModel.paneRegionAt(row)
+	switch region {
+	case tabBarRegion:
+		chatModel.clickTab(column)
+	case listRegion:
+		if chatModel.pane.tab == toolsTab {
+			chatModel.clickToolRow(regionRow)
+		} else if !chatModel.diffPane.review.active() {
+			chatModel.clickFileRow(regionRow)
+		}
+	case detailRegion:
+		if chatModel.pane.tab == changesTab && !chatModel.diffPane.review.composing {
+			chatModel.clickDiffRow(regionRow)
+		}
+	}
+}
+
+// clickTab follows tabBar's labels: "Tools" and "Changes", each with a
+// cell of decoration on both sides, and a space between.
+func (chatModel *model) clickTab(column int) {
+	const toolsLabelWidth, changesLabelWidth = len("[Tools]"), len("[Changes]")
+	switch {
+	case column < toolsLabelWidth:
+		chatModel.pane.tab = toolsTab
+	case column > toolsLabelWidth && column <= toolsLabelWidth+changesLabelWidth:
+		chatModel.pane.tab = changesTab
+	}
+}
+
+func (chatModel *model) clickToolRow(listRow int) {
+	rows, _ := chatModel.selection()
+	rowIndex := chatModel.pane.listOffset + listRow
+	if rowIndex < len(rows) && rows[rowIndex].call != nil {
+		chatModel.pane.selectedID = rows[rowIndex].call.called.ID
+	}
+}
+
+func (chatModel *model) clickFileRow(listRow int) {
+	loaded := chatModel.shownDiff()
+	rows := changeRows(loaded.diffs)
+	rowIndex := chatModel.diffPane.listOffset + listRow
+	if rowIndex >= len(rows) || rows[rowIndex].fileIndex < 0 {
+		return
+	}
+	file := loaded.diffs[rows[rowIndex].diffIndex].Files[rows[rowIndex].fileIndex]
+	chatModel.diffPane.selectedRepo, chatModel.diffPane.selectedPath = file.Repo, file.Path()
+	chatModel.diffPane.linesFocused = false
+}
+
+// clickDiffRow puts the cursor on a diff row; diffLines puts the fallback
+// note above the rows.
+func (chatModel *model) clickDiffRow(detailRow int) {
+	diff, _, known := chatModel.selectedFile()
+	if !known {
+		return
+	}
+	if diff.Fallback != "" {
+		detailRow--
+	}
+	state := &chatModel.diffPane
+	rowIndex := state.diffOffset + detailRow
+	if detailRow < 0 || detailRow >= chatModel.diffRowsHeight() || rowIndex >= len(chatModel.shownRows()) {
+		return
+	}
+	state.linesFocused = true
+	state.cursor = rowIndex
+}
+
+func (chatModel *model) wheel(column, row int, button tea.MouseButton) {
+	var delta int
+	switch button {
+	case tea.MouseWheelUp:
+		delta = -1
+	case tea.MouseWheelDown:
+		delta = 1
+	default:
+		return
+	}
+	target := chatModel.pointerAt(column, row)
+	switch target.area {
+	case transcriptArea:
+		if delta < 0 {
+			chatModel.viewport.ScrollUp(wheelLines)
+		} else {
+			chatModel.viewport.ScrollDown(wheelLines)
+		}
+		return
+	case fullDetailArea:
+		chatModel.scrollDetail(delta * wheelLines)
+	case paneArea:
+		chatModel.wheelPane(target.row, delta)
+	default:
+		return
+	}
+	chatModel.layout(false)
+}
+
+// wheelPane steps the list's selection, or scrolls the detail or diff.
+func (chatModel *model) wheelPane(row, delta int) {
+	region, _ := chatModel.paneRegionAt(row)
+	switch {
+	case region == listRegion && chatModel.pane.tab == toolsTab:
+		rows, index := chatModel.selection()
+		chatModel.pane.selectedID = rows[stepRow(rows, index, delta)].call.called.ID
+	case region == listRegion && !chatModel.diffPane.review.active():
+		chatModel.diffPane.linesFocused = false
+		chatModel.stepFile(delta)
+	case region == detailRegion && chatModel.pane.tab == toolsTab:
+		chatModel.scrollDetail(delta * wheelLines)
+	case region == detailRegion:
+		chatModel.scrollDiff(delta * wheelLines)
+	}
+}

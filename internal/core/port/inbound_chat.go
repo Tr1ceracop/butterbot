@@ -1,0 +1,70 @@
+package port
+
+import (
+	"context"
+	"io"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
+)
+
+type ChatOptions struct {
+	// New starts a fresh session instead of resuming the latest free one.
+	New bool
+	// Yolo runs every tool without asking.
+	Yolo bool
+	// AgentArgs go to the agent's command line.
+	AgentArgs []string
+	// Warnings receives notes from opening the workspace; nil drops them.
+	Warnings io.Writer
+}
+
+// DiffScope selects what a ChatSession.Diff compares.
+type DiffScope struct {
+	// Turn is a turn's index; 0 means everything since the workspace's
+	// branches left their default branches, up to now.
+	Turn int
+}
+
+// DiffTarget narrows a rendered diff or host view to one repo, or one file
+// of it. Empty fields mean all; a Path needs a Repo.
+type DiffTarget struct {
+	Repo string
+	// Path is relative to the repo, as FileDiff.Path() reports it.
+	Path string
+}
+
+// Chat talks to the workspace's agent and keeps the session's log.
+type Chat interface {
+	Open(ctx context.Context, options ChatOptions) (ChatSession, error)
+}
+
+type ChatSession interface {
+	Workspace() domain.Workspace
+	// History is the log of earlier runs of a resumed session.
+	History() []domain.ChatEntry
+	// Updates ends with domain.AgentStopped and is then closed.
+	Updates() <-chan domain.ChatUpdate
+	// Send queues a message; it goes to the agent when the previous turn is done.
+	Send(ctx context.Context, text string) error
+	// SendReview queues review comments, with optional text, as one message;
+	// it assigns the comments' IDs.
+	SendReview(ctx context.Context, comments []domain.ReviewComment, text string) error
+	AnswerPermission(ctx context.Context, requestID string, decision domain.PermissionDecision) error
+	// Interrupt stops the current turn and drops queued messages.
+	Interrupt(ctx context.Context) error
+	// Turns lists the session's turns so far, history included.
+	Turns() []domain.Turn
+	Diff(ctx context.Context, scope DiffScope) ([]domain.FileDiff, error)
+	// RenderDiff is Diff coloured like the host shows it, one RenderedDiff
+	// per repo with changes; their Files agree with Diff's. The branch scope
+	// snapshots the worktrees at each call, so separate calls may differ while
+	// the agent works. Runs git and the diff filter: keep it off the UI loop.
+	RenderDiff(ctx context.Context, scope DiffScope, target DiffTarget) ([]domain.RenderedDiff, error)
+	// HostDiffView is the command for `git diff` through the host's pager;
+	// it needs target.Repo. sideBySide may fail with domain.ErrNoSideBySide.
+	HostDiffView(ctx context.Context, scope DiffScope, target DiffTarget, sideBySide bool) (domain.HostCommand, error)
+	// RenderChange colours an uncommitted edit, e.g. an Edit/Write permission preview.
+	RenderChange(ctx context.Context, change domain.FileChange) (domain.RenderedDiff, error)
+	// Close interrupts a running turn, stops the agent and releases the session.
+	Close() error
+}

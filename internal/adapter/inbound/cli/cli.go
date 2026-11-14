@@ -1,0 +1,131 @@
+// Package cli is the command line of butterbot: flags in, chat TUI out.
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/inbound/tui"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
+)
+
+// Settings choose the workspace, its state and the agent before the chat
+// service can be wired.
+type Settings struct {
+	// Dir is the workspace root; empty means found from the working directory.
+	Dir string
+	// StateDir replaces <root>/.butterbot; empty keeps it.
+	StateDir string
+	// AgentCommand replaces `claude`; empty keeps it.
+	AgentCommand []string
+}
+
+type ChatFactory func(ctx context.Context, settings Settings) (port.Chat, error)
+
+var errNeedsTerminal = errors.New("butterbot needs a terminal")
+
+const longHelp = `Chat with a coding agent (Claude Code) in a workspace, with its tool calls,
+per-turn diffs and line-level review comments.
+
+The workspace root is --dir, else the nearest directory from here up (stopping
+at $HOME) that holds a .butterbot/, else the git top level, else the working
+directory. The agent runs in the root; butterbot keeps its sessions and
+snapshots in <root>/.butterbot/, or in --state.
+
+Arguments after -- go to the agent: by default they are appended to claude's
+command line; with --agent they are the agent command itself, run instead of
+claude, and butterbot appends its own flags (stream-json, permission prompts,
+--resume, system prompt) to it.`
+
+const examples = `  butterbot
+  butterbot --new -- --model haiku
+  butterbot --dir ~/src/api --yolo
+  butterbot --state /tmp/state --agent -- podman exec -i -w "$PWD" sandbox claude`
+
+func New(newChat ChatFactory) *cobra.Command {
+	var settings Settings
+	var newSession, yolo, agentCommand bool
+	command := &cobra.Command{
+		Use:          "butterbot [flags] [-- agent args]",
+		Short:        "A terminal front end for coding agents",
+		Long:         longHelp,
+		Example:      examples,
+		SilenceUsage: true,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if dash := cmd.ArgsLenAtDash(); dash > 0 || dash < 0 && len(args) > 0 {
+				return errors.New("pass agent arguments after --")
+			}
+			if agentCommand && len(args) == 0 {
+				return errors.New("--agent needs the agent command after --")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			var agentArgs []string
+			if agentCommand {
+				settings.AgentCommand = args
+			} else {
+				agentArgs = args
+			}
+			return runChat(cmd, newChat, settings, port.ChatOptions{New: newSession, Yolo: yolo, AgentArgs: agentArgs})
+		},
+	}
+	command.CompletionOptions.DisableDefaultCmd = true
+	flags := command.Flags()
+	flags.StringVar(&settings.Dir, "dir", "", "workspace root (default: found from the working directory)")
+	flags.StringVar(&settings.StateDir, "state", "", "state directory (default: <root>/.butterbot)")
+	flags.BoolVar(&newSession, "new", false, "start a new session instead of resuming the newest free one")
+	flags.BoolVar(&yolo, "yolo", false, "skip the agent's permission prompts (--dangerously-skip-permissions)")
+	flags.BoolVar(&agentCommand, "agent", false, "the arguments after -- are the agent command, run instead of claude")
+	return command
+}
+
+func runChat(cmd *cobra.Command, newChat ChatFactory, settings Settings, options port.ChatOptions) error {
+	input, output := cmd.InOrStdin(), cmd.OutOrStdout()
+	if !isTerminal(input) || !isTerminal(output) {
+		return errNeedsTerminal
+	}
+	chat, err := newChat(cmd.Context(), settings)
+	if err != nil {
+		return err
+	}
+	var warnings bytes.Buffer
+	options.Warnings = &warnings
+	session, err := chat.Open(cmd.Context(), options)
+	if err != nil {
+		_, _ = io.Copy(cmd.ErrOrStderr(), &warnings)
+		return err
+	}
+	workspace := session.Workspace()
+	var branch string
+	if len(workspace.Repos) == 1 && workspace.Repos[0].Path == workspace.Root {
+		branch = workspace.Repos[0].Branch
+	}
+	var notices []string
+	if text := strings.TrimSpace(warnings.String()); text != "" {
+		notices = strings.Split(text, "\n")
+	}
+	return tui.Run(cmd.Context(), session, tui.Options{
+		Name:    filepath.Base(workspace.Root),
+		Branch:  branch,
+		RootDir: workspace.Root,
+		Notices: notices,
+		Input:   input,
+		Output:  output,
+	})
+}
+
+var isTerminal = isTTY
+
+func isTTY(stream any) bool {
+	file, ok := stream.(*os.File)
+	return ok && term.IsTerminal(int(file.Fd()))
+}

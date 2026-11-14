@@ -1,0 +1,289 @@
+package fsstate
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
+)
+
+func TestConversationStoreRoundTripsEveryKind(t *testing.T) {
+	store := NewConversationStore(t.TempDir())
+	entries := []domain.ChatEntry{
+		domain.UserText{Text: "fix the bug", At: time.Date(2026, 11, 14, 9, 30, 0, 0, time.UTC)},
+		domain.UserComments{
+			Comments: []domain.ReviewComment{{
+				ID: "c2-1", Repo: "api", Path: "x.go", Turn: 2, Snapshot: "bbb222",
+				Excerpt: []domain.DiffLine{
+					{Kind: domain.LineRemoved, OldNo: 4, Text: "old"},
+					{Kind: domain.LineAdded, NewNo: 4, Text: "new", NoNewlineAtEnd: true},
+				},
+				Body: "why?",
+			}},
+			Text: "and keep it short",
+			At:   time.Date(2026, 11, 14, 9, 31, 0, 0, time.UTC),
+		},
+		domain.AgentReply{Text: "on it", ParentToolUseID: "parent-1"},
+		domain.ToolCalled{
+			ID:    "tool-1",
+			Name:  "Bash",
+			Input: map[string]any{"command": "go test ./...", "timeout": 120.0, "flags": []any{"-v"}},
+			At:    time.Date(2026, 11, 14, 9, 30, 1, 0, time.UTC),
+		},
+		domain.ToolFinished{
+			ToolUseID: "tool-1", IsError: true, Output: "Exit code 1\nFAIL", Truncated: true,
+			Bash:     &domain.BashOutput{Stdout: "out", Stderr: "err", Interrupted: true, ExitCode: 1},
+			Started:  time.Date(2026, 11, 14, 9, 30, 1, 0, time.UTC),
+			Finished: time.Date(2026, 11, 14, 9, 30, 3, 500, time.UTC),
+		},
+		domain.ToolFinished{ToolUseID: "tool-2", Output: "updated", Edit: &domain.FileEdit{
+			Path: "/work/api/x.go", Created: true,
+			Hunks: []domain.Hunk{{NewStart: 1, NewLines: 1, Lines: []domain.DiffLine{{Kind: domain.LineAdded, NewNo: 1, Text: "x"}}}},
+		}},
+		domain.ToolFinished{ToolUseID: "agent-1", Output: "see report", Subagent: &domain.SubagentRun{
+			AgentType: "Explore", Status: "completed", Report: "# Found\nit", ToolUseCount: 7, Duration: 6624 * time.Millisecond,
+		}},
+		domain.PermissionAnswered{ToolUseID: "tool-1", Tool: "Bash", Allowed: true},
+		domain.ToolFinished{ToolUseID: "tool-3", IsError: true, Output: "denied", NotRun: domain.NotRunDenied},
+		domain.TurnRecorded{Turn: domain.Turn{
+			Index:    1,
+			Status:   domain.TurnFailed,
+			Result:   "done",
+			CostUSD:  0.25,
+			Duration: 3 * time.Second,
+			Before:   domain.SnapshotSet{"api": "aaa111"},
+			After:    domain.SnapshotSet{"api": "bbb222", "web": "ccc333"},
+			Stats:    &domain.TurnStats{FilesChanged: 2, LinesAdded: 10, LinesRemoved: 3},
+		}},
+	}
+	for _, entry := range entries {
+		if err := store.Append("session-1", entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	loaded, err := store.Load("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(loaded, entries) {
+		t.Errorf("got %#v\nwant %#v", loaded, entries)
+	}
+}
+
+func TestConversationStoreLoadMissingLog(t *testing.T) {
+	store := NewConversationStore(t.TempDir())
+	entries, err := store.Load("absent")
+	if err != nil || entries != nil {
+		t.Errorf("got %v, %v; want nil, nil", entries, err)
+	}
+}
+
+func TestConversationStoreSessionsNewestFirst(t *testing.T) {
+	dir := t.TempDir()
+	store := NewConversationStore(dir)
+	sessionIDs := []string{"old", "newest", "middle"}
+	ages := []time.Duration{3 * time.Hour, 1 * time.Hour, 2 * time.Hour}
+	now := time.Now()
+	for index, sessionID := range sessionIDs {
+		if err := store.Append(sessionID, domain.AgentReply{Text: "hi"}); err != nil {
+			t.Fatal(err)
+		}
+		modified := now.Add(-ages[index])
+		if err := os.Chtimes(filepath.Join(dir, sessionID+".jsonl"), modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+	release, err := store.Lock("lock-only")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	sessions, err := store.Sessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"newest", "middle", "old"}; !reflect.DeepEqual(sessions, want) {
+		t.Errorf("got %v, want %v", sessions, want)
+	}
+
+	unknown, err := NewConversationStore(filepath.Join(t.TempDir(), "absent")).Sessions()
+	if err != nil || unknown != nil {
+		t.Errorf("got %v, %v; want nil, nil", unknown, err)
+	}
+}
+
+func TestConversationStoreLockIsExclusive(t *testing.T) {
+	store := NewConversationStore(t.TempDir())
+	release, err := store.Lock("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Lock("session-1"); !errors.Is(err, domain.ErrSessionInUse) {
+		t.Fatalf("second lock: got %v, want ErrSessionInUse", err)
+	}
+	otherRelease, err := store.Lock("session-2")
+	if err != nil {
+		t.Fatalf("other session: %v", err)
+	}
+	if err := otherRelease(); err != nil {
+		t.Fatal(err)
+	}
+	if err := release(); err != nil {
+		t.Fatal(err)
+	}
+	relockRelease, err := store.Lock("session-1")
+	if err != nil {
+		t.Fatalf("lock after release: %v", err)
+	}
+	if err := relockRelease(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConversationStoreRejectsInvalidSessionIDs(t *testing.T) {
+	store := NewConversationStore(t.TempDir())
+	for _, sessionID := range []string{"../x", "", "a/b", "a.b"} {
+		if _, err := store.Lock(sessionID); !errors.Is(err, domain.ErrInvalidSessionID) {
+			t.Errorf("Lock(%q): got %v", sessionID, err)
+		}
+		if _, err := store.Load(sessionID); !errors.Is(err, domain.ErrInvalidSessionID) {
+			t.Errorf("Load(%q): got %v", sessionID, err)
+		}
+		if err := store.Append(sessionID, domain.AgentReply{}); !errors.Is(err, domain.ErrInvalidSessionID) {
+			t.Errorf("Append(%q): got %v", sessionID, err)
+		}
+	}
+}
+
+func TestConversationStoreRejectsUnknownEntryType(t *testing.T) {
+	store := NewConversationStore(t.TempDir())
+	if err := store.Append("session-1", nil); err == nil {
+		t.Error("appending a nil entry succeeded")
+	}
+}
+
+func writeLog(t *testing.T, dir string, lines ...string) {
+	t.Helper()
+	sessionDir := dir
+	if err := os.MkdirAll(sessionDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := strings.Join(lines, "\n")
+	if err := os.WriteFile(filepath.Join(sessionDir, "session-1.jsonl"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConversationStoreLoadsLogsWithoutToolDetailsAndStats(t *testing.T) {
+	dir := t.TempDir()
+	writeLog(t, dir,
+		`{"kind":"tool_called","entry":{"ID":"t1","Name":"Bash","Input":{"command":"ls"},"ParentToolUseID":""}}`,
+		`{"kind":"tool_finished","entry":{"ToolUseID":"t1","IsError":false,"Output":"a","Truncated":false}}`,
+		`{"kind":"turn_recorded","entry":{"Turn":{"Index":1,"Status":0,"Result":"","CostUSD":0,"Duration":0,"Before":{},"After":{}}}}`,
+		"")
+	loaded, err := NewConversationStore(dir).Load("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []domain.ChatEntry{
+		domain.ToolCalled{ID: "t1", Name: "Bash", Input: map[string]any{"command": "ls"}},
+		domain.ToolFinished{ToolUseID: "t1", Output: "a"},
+		domain.TurnRecorded{Turn: domain.Turn{Index: 1, Before: domain.SnapshotSet{}, After: domain.SnapshotSet{}}},
+	}
+	if !reflect.DeepEqual(loaded, want) {
+		t.Errorf("got %#v\nwant %#v", loaded, want)
+	}
+}
+
+func TestConversationStoreLoadTolerance(t *testing.T) {
+	reply := `{"kind":"agent_reply","entry":{"Text":"hi"}}`
+	want := []domain.ChatEntry{domain.AgentReply{Text: "hi"}}
+
+	t.Run("unknown kind skipped", func(t *testing.T) {
+		dir := t.TempDir()
+		writeLog(t, dir, `{"kind":"from_the_future","entry":{"X":1}}`, reply, "")
+		loaded, err := NewConversationStore(dir).Load("session-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(loaded, want) {
+			t.Errorf("got %#v", loaded)
+		}
+	})
+
+	t.Run("truncated last line skipped", func(t *testing.T) {
+		dir := t.TempDir()
+		writeLog(t, dir, reply, `{"kind":"agent_reply","entry":{"Te`)
+		loaded, err := NewConversationStore(dir).Load("session-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(loaded, want) {
+			t.Errorf("got %#v", loaded)
+		}
+	})
+
+	t.Run("long line read", func(t *testing.T) {
+		dir := t.TempDir()
+		longText := strings.Repeat("x", 200_000)
+		writeLog(t, dir, `{"kind":"agent_reply","entry":{"Text":"`+longText+`"}}`, "")
+		loaded, err := NewConversationStore(dir).Load("session-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(loaded, []domain.ChatEntry{domain.AgentReply{Text: longText}}) {
+			t.Error("long line did not round-trip")
+		}
+	})
+
+	t.Run("append after torn line drops it", func(t *testing.T) {
+		for _, tornLine := range []string{`{"kind":"agent_reply","entry":{"Te`, strings.Repeat("y", 10_000)} {
+			dir := t.TempDir()
+			writeLog(t, dir, reply, reply, tornLine)
+			store := NewConversationStore(dir)
+			if err := store.Append("session-1", domain.AgentReply{Text: "after crash"}); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := store.Load("session-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantAfterCrash := []domain.ChatEntry{want[0], want[0], domain.AgentReply{Text: "after crash"}}
+			if !reflect.DeepEqual(loaded, wantAfterCrash) {
+				t.Errorf("got %#v", loaded)
+			}
+		}
+	})
+
+	t.Run("append after torn first line", func(t *testing.T) {
+		dir := t.TempDir()
+		writeLog(t, dir, `{"kind":"agent_re`)
+		store := NewConversationStore(dir)
+		if err := store.Append("session-1", domain.AgentReply{Text: "hi"}); err != nil {
+			t.Fatal(err)
+		}
+		loaded, err := store.Load("session-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(loaded, want) {
+			t.Errorf("got %#v", loaded)
+		}
+	})
+
+	t.Run("corrupt middle line errors", func(t *testing.T) {
+		dir := t.TempDir()
+		writeLog(t, dir, reply, `not json`, reply, "")
+		_, err := NewConversationStore(dir).Load("session-1")
+		if err == nil || !strings.Contains(err.Error(), ":2:") {
+			t.Errorf("got %v, want an error naming line 2", err)
+		}
+	})
+}

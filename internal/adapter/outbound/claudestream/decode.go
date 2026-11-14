@@ -1,0 +1,416 @@
+// Package claudestream runs Claude Code as `claude -p` speaking stream-json
+// on stdin and stdout, and implements port.AgentLauncher with it.
+package claudestream
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
+)
+
+type envelope struct {
+	Type            string          `json:"type"`
+	Subtype         string          `json:"subtype"`
+	SessionID       string          `json:"session_id"`
+	Model           string          `json:"model"`
+	ParentToolUseID *string         `json:"parent_tool_use_id"`
+	Message         *message        `json:"message"`
+	Event           *streamEvent    `json:"event"`
+	IsError         bool            `json:"is_error"`
+	Result          string          `json:"result"`
+	TotalCostUSD    float64         `json:"total_cost_usd"`
+	DurationMS      int64           `json:"duration_ms"`
+	RequestID       string          `json:"request_id"`
+	Request         *controlRequest `json:"request"`
+	// ToolUseResult is an object or, for errors, a string.
+	ToolUseResult  json.RawMessage  `json:"tool_use_result"`
+	ToolResultMeta []toolResultMeta `json:"tool_result_meta"`
+}
+
+// toolResultMeta tells, among others, why a call did not run.
+type toolResultMeta struct {
+	ID                 string `json:"id"`
+	NonExecutionKind   string `json:"non_execution_kind"`
+	PermissionDecision *struct {
+		Decision string `json:"decision"`
+	} `json:"permission_decision"`
+}
+
+// toolUseResult holds the fields of the shapes the decoder keeps: Bash
+// output, and the patch of Edit, MultiEdit and Write.
+type toolUseResult struct {
+	Stdout          *string     `json:"stdout"`
+	Stderr          string      `json:"stderr"`
+	Interrupted     bool        `json:"interrupted"`
+	Type            string      `json:"type"`
+	FilePath        string      `json:"filePath"`
+	Content         string      `json:"content"`
+	StructuredPatch []patchHunk `json:"structuredPatch"`
+}
+
+// agentResult is the Agent tool's result. Its report is in handbackReport
+// when the subagent handed it back, else in content's text blocks.
+type agentResult struct {
+	Status         string `json:"status"`
+	AgentType      string `json:"agentType"`
+	HandbackReport *struct {
+		Text string `json:"text"`
+	} `json:"handbackReport"`
+	Content           json.RawMessage `json:"content"`
+	TotalToolUseCount int             `json:"totalToolUseCount"`
+	TotalDurationMS   int64           `json:"totalDurationMs"`
+}
+
+type patchHunk struct {
+	OldStart int      `json:"oldStart"`
+	OldLines int      `json:"oldLines"`
+	NewStart int      `json:"newStart"`
+	NewLines int      `json:"newLines"`
+	Lines    []string `json:"lines"`
+}
+
+type message struct {
+	// Content is a string or a list of blocks.
+	Content json.RawMessage `json:"content"`
+}
+
+type contentBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
+	ID        string          `json:"id"`
+	Name      string          `json:"name"`
+	Input     map[string]any  `json:"input"`
+	ToolUseID string          `json:"tool_use_id"`
+	IsError   bool            `json:"is_error"`
+	Content   json.RawMessage `json:"content"`
+}
+
+type streamEvent struct {
+	Type  string `json:"type"`
+	Delta *struct {
+		Type     string `json:"type"`
+		Text     string `json:"text"`
+		Thinking string `json:"thinking"`
+	} `json:"delta"`
+}
+
+type controlRequest struct {
+	Subtype     string         `json:"subtype"`
+	ToolName    string         `json:"tool_name"`
+	Input       map[string]any `json:"input"`
+	Description string         `json:"description"`
+	ToolUseID   string         `json:"tool_use_id"`
+}
+
+// decoder turns stdout lines into events. Claude reports its session on
+// every turn; the decoder passes it on once. It remembers the tools of open
+// calls, as a result does not name its tool.
+type decoder struct {
+	sessionID string
+	toolNames map[string]string
+}
+
+// decode returns the line's events and, for a control request nobody else
+// answers, the reply to write back; claude would otherwise wait for it.
+func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
+	var parsed envelope
+	if err := json.Unmarshal(line, &parsed); err != nil {
+		return nil, nil, fmt.Errorf("unreadable agent output: %w", err)
+	}
+	parent := ""
+	if parsed.ParentToolUseID != nil {
+		parent = *parsed.ParentToolUseID
+	}
+	switch parsed.Type {
+	case "system":
+		if parsed.Subtype == "init" && parsed.SessionID != decoder.sessionID {
+			decoder.sessionID = parsed.SessionID
+			return []domain.AgentEvent{domain.SessionStarted{SessionID: parsed.SessionID, Model: parsed.Model}}, nil, nil
+		}
+	case "stream_event":
+		return deltaEvents(parsed.Event), nil, nil
+	case "assistant":
+		blocks, err := contentBlocks(parsed.Message)
+		if err != nil {
+			return nil, nil, err
+		}
+		events := assistantEvents(blocks, parent)
+		for _, event := range events {
+			if toolUse, ok := event.(domain.ToolUse); ok {
+				if decoder.toolNames == nil {
+					decoder.toolNames = map[string]string{}
+				}
+				decoder.toolNames[toolUse.ID] = toolUse.Name
+			}
+		}
+		return events, nil, nil
+	case "user":
+		blocks, err := contentBlocks(parsed.Message)
+		if err != nil {
+			return nil, nil, err
+		}
+		events := toolResults(blocks, parent, parsed.ToolResultMeta)
+		// The structured result belongs to the event's only tool result.
+		if len(events) == 1 {
+			result := events[0].(domain.ToolResult)
+			decoder.addStructure(&result, parsed.ToolUseResult)
+			events[0] = result
+		}
+		for _, event := range events {
+			delete(decoder.toolNames, event.(domain.ToolResult).ToolUseID)
+		}
+		return events, nil, nil
+	case "result":
+		status := domain.TurnSucceeded
+		if parsed.IsError || parsed.Subtype != "success" {
+			status = domain.TurnFailed
+		}
+		return []domain.AgentEvent{domain.TurnEnded{
+			Status:   status,
+			Result:   parsed.Result,
+			CostUSD:  parsed.TotalCostUSD,
+			Duration: time.Duration(parsed.DurationMS) * time.Millisecond,
+		}}, nil, nil
+	case "control_request":
+		if parsed.Request != nil && parsed.Request.Subtype == "can_use_tool" {
+			return []domain.AgentEvent{domain.PermissionRequested{
+				RequestID:   parsed.RequestID,
+				ToolUseID:   parsed.Request.ToolUseID,
+				Tool:        parsed.Request.ToolName,
+				Description: parsed.Request.Description,
+				Input:       parsed.Request.Input,
+			}}, nil, nil
+		}
+		subtype := ""
+		if parsed.Request != nil {
+			subtype = parsed.Request.Subtype
+		}
+		return nil, controlError(parsed.RequestID, "unsupported control request "+subtype), nil
+	}
+	return nil, nil, nil
+}
+
+func deltaEvents(event *streamEvent) []domain.AgentEvent {
+	if event == nil || event.Type != "content_block_delta" || event.Delta == nil {
+		return nil
+	}
+	switch event.Delta.Type {
+	case "text_delta":
+		return []domain.AgentEvent{domain.TextDelta{Text: event.Delta.Text}}
+	case "thinking_delta":
+		return []domain.AgentEvent{domain.ThinkingDelta{Text: event.Delta.Thinking}}
+	}
+	return nil
+}
+
+func assistantEvents(blocks []contentBlock, parent string) []domain.AgentEvent {
+	var events []domain.AgentEvent
+	for _, block := range blocks {
+		switch block.Type {
+		case "text":
+			events = append(events, domain.AgentText{Text: block.Text, ParentToolUseID: parent})
+		case "thinking":
+			events = append(events, domain.AgentThinking{Text: block.Thinking, ParentToolUseID: parent})
+		case "tool_use":
+			events = append(events, domain.ToolUse{ID: block.ID, Name: block.Name, Input: block.Input, ParentToolUseID: parent})
+		}
+	}
+	return events
+}
+
+func toolResults(blocks []contentBlock, parent string, metas []toolResultMeta) []domain.AgentEvent {
+	notRun := map[string]domain.NotRunKind{}
+	for _, meta := range metas {
+		notRun[meta.ID] = notRunKind(meta)
+	}
+	var events []domain.AgentEvent
+	for _, block := range blocks {
+		if block.Type != "tool_result" {
+			continue
+		}
+		events = append(events, domain.ToolResult{
+			ToolUseID:       block.ToolUseID,
+			IsError:         block.IsError,
+			Text:            resultText(block.Content),
+			ParentToolUseID: parent,
+			NotRun:          notRun[block.ToolUseID],
+		})
+	}
+	return events
+}
+
+// notRunKind reads Claude's reason for not running a call. "user-rejected"
+// is what Claude reports for a call an interrupt stopped; a refused
+// permission comes as "permission-rule" or, from subagents, only as a
+// rejected decision.
+func notRunKind(meta toolResultMeta) domain.NotRunKind {
+	switch {
+	case meta.PermissionDecision != nil && meta.PermissionDecision.Decision == "reject":
+		return domain.NotRunDenied
+	case meta.NonExecutionKind == "user-rejected":
+		return domain.NotRunInterrupted
+	case meta.NonExecutionKind != "":
+		return domain.NotRunDenied
+	}
+	return ""
+}
+
+func (decoder *decoder) addStructure(result *domain.ToolResult, raw json.RawMessage) {
+	isObject := len(raw) > 0 && raw[0] == '{'
+	if toolName := decoder.toolNames[result.ToolUseID]; toolName == "Agent" || toolName == "Task" {
+		if isObject {
+			result.Subagent = subagentRun(raw)
+		}
+		return
+	}
+	var structured toolUseResult
+	if isObject && json.Unmarshal(raw, &structured) == nil {
+		switch {
+		case structured.Stdout != nil:
+			result.Bash = &domain.BashOutput{Stdout: *structured.Stdout, Stderr: structured.Stderr, Interrupted: structured.Interrupted}
+		case structured.Type == "create" && structured.FilePath != "":
+			result.Edit = &domain.FileEdit{Path: structured.FilePath, Created: true, Hunks: createdHunks(structured.Content)}
+		case structured.StructuredPatch != nil && structured.FilePath != "":
+			result.Edit = &domain.FileEdit{Path: structured.FilePath, Hunks: patchHunks(structured.StructuredPatch)}
+		}
+		return
+	}
+	if decoder.toolNames[result.ToolUseID] == "Bash" && result.IsError {
+		if exitCode, found := exitCodeOf(result.Text); found {
+			result.Bash = &domain.BashOutput{ExitCode: exitCode}
+		}
+	}
+}
+
+func subagentRun(raw json.RawMessage) *domain.SubagentRun {
+	var parsed agentResult
+	if json.Unmarshal(raw, &parsed) != nil {
+		return nil
+	}
+	run := &domain.SubagentRun{
+		AgentType:    parsed.AgentType,
+		Status:       parsed.Status,
+		ToolUseCount: parsed.TotalToolUseCount,
+		Duration:     time.Duration(parsed.TotalDurationMS) * time.Millisecond,
+	}
+	if parsed.HandbackReport != nil && parsed.HandbackReport.Text != "" {
+		run.Report = parsed.HandbackReport.Text
+	} else if len(parsed.Content) > 0 {
+		run.Report = resultText(parsed.Content)
+	}
+	return run
+}
+
+// exitCodeOf reads the "Exit code N" line Claude puts before a failed
+// command's output.
+func exitCodeOf(text string) (int, bool) {
+	firstLine, _, _ := strings.Cut(text, "\n")
+	digits, found := strings.CutPrefix(firstLine, "Exit code ")
+	if !found {
+		return 0, false
+	}
+	exitCode, err := strconv.Atoi(digits)
+	return exitCode, err == nil
+}
+
+func createdHunks(content string) []domain.Hunk {
+	if content == "" {
+		return nil
+	}
+	texts := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
+	hunk := domain.Hunk{NewStart: 1, NewLines: len(texts)}
+	for index, text := range texts {
+		hunk.Lines = append(hunk.Lines, domain.DiffLine{Kind: domain.LineAdded, NewNo: index + 1, Text: text})
+	}
+	if !strings.HasSuffix(content, "\n") {
+		hunk.Lines[len(hunk.Lines)-1].NoNewlineAtEnd = true
+	}
+	return []domain.Hunk{hunk}
+}
+
+// patchHunks numbers the lines of Claude's unified-diff hunks.
+func patchHunks(patch []patchHunk) []domain.Hunk {
+	hunks := make([]domain.Hunk, 0, len(patch))
+	for _, source := range patch {
+		hunk := domain.Hunk{OldStart: source.OldStart, OldLines: source.OldLines, NewStart: source.NewStart, NewLines: source.NewLines}
+		oldNo, newNo := source.OldStart, source.NewStart
+		for _, text := range source.Lines {
+			if text == "" {
+				continue
+			}
+			switch text[0] {
+			case '+':
+				hunk.Lines = append(hunk.Lines, domain.DiffLine{Kind: domain.LineAdded, NewNo: newNo, Text: text[1:]})
+				newNo++
+			case '-':
+				hunk.Lines = append(hunk.Lines, domain.DiffLine{Kind: domain.LineRemoved, OldNo: oldNo, Text: text[1:]})
+				oldNo++
+			case ' ':
+				hunk.Lines = append(hunk.Lines, domain.DiffLine{Kind: domain.LineContext, OldNo: oldNo, NewNo: newNo, Text: text[1:]})
+				oldNo++
+				newNo++
+			case '\\':
+				if len(hunk.Lines) > 0 {
+					hunk.Lines[len(hunk.Lines)-1].NoNewlineAtEnd = true
+				}
+			}
+		}
+		hunks = append(hunks, hunk)
+	}
+	return hunks
+}
+
+// contentBlocks reads a message's content; plain text content holds no
+// blocks the decoder cares about.
+func contentBlocks(message *message) ([]contentBlock, error) {
+	if message == nil || len(message.Content) == 0 || message.Content[0] != '[' {
+		return nil, nil
+	}
+	var blocks []contentBlock
+	if err := json.Unmarshal(message.Content, &blocks); err != nil {
+		return nil, fmt.Errorf("unreadable agent message: %w", err)
+	}
+	return blocks, nil
+}
+
+// resultText keeps the text of a tool result, given as a string or as
+// blocks of which only text blocks count.
+func resultText(content json.RawMessage) string {
+	var text string
+	if json.Unmarshal(content, &text) == nil {
+		return text
+	}
+	var blocks []contentBlock
+	if json.Unmarshal(content, &blocks) != nil {
+		return ""
+	}
+	var parts []string
+	for _, block := range blocks {
+		if block.Type == "text" {
+			parts = append(parts, block.Text)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+type controlResponse struct {
+	Type     string         `json:"type"`
+	Response map[string]any `json:"response"`
+}
+
+func controlError(requestID, message string) controlResponse {
+	return controlResponse{Type: "control_response", Response: map[string]any{
+		"subtype": "error", "request_id": requestID, "error": message,
+	}}
+}
+
+func controlSuccess(requestID string, response map[string]any) controlResponse {
+	return controlResponse{Type: "control_response", Response: map[string]any{
+		"subtype": "success", "request_id": requestID, "response": response,
+	}}
+}

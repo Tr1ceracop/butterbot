@@ -1,0 +1,270 @@
+package tui
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
+
+	"charm.land/lipgloss/v2"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
+)
+
+var (
+	doneStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
+	selectedStyle = lipgloss.NewStyle().Reverse(true)
+)
+
+// toolRow is a line of the Tools tab's list: a turn header when call is
+// nil, else a call, indented by depth when a subagent made it.
+type toolRow struct {
+	turn  int
+	call  *toolCall
+	depth int
+}
+
+// toolRows lists every call under the turn it belongs to; calls after the
+// last recorded turn belong to the next one. A subagent's calls follow
+// its row while it is expanded.
+func (transcript *transcript) toolRows(expanded map[string]bool) []toolRow {
+	var rows []toolRow
+	var pending []*toolCall
+	flush := func(turn int) {
+		if len(pending) == 0 {
+			return
+		}
+		rows = append(rows, toolRow{turn: turn})
+		for _, call := range pending {
+			rows = append(rows, toolRow{turn: turn, call: call})
+			if expanded[call.called.ID] {
+				for _, subagentCall := range call.subagentCalls {
+					rows = append(rows, toolRow{turn: turn, call: subagentCall, depth: 1})
+				}
+			}
+		}
+		pending = nil
+	}
+	lastTurn := 0
+	for _, item := range transcript.items {
+		switch item.kind {
+		case groupItem:
+			pending = append(pending, item.group.calls...)
+		case turnItem:
+			flush(item.turn.Index)
+			lastTurn = item.turn.Index
+		}
+	}
+	flush(lastTurn + 1)
+	return rows
+}
+
+// newestRow is the last top-level call's row, which the list follows.
+func newestRow(rows []toolRow) int {
+	for index := len(rows) - 1; index >= 0; index-- {
+		if rows[index].call != nil && rows[index].depth == 0 {
+			return index
+		}
+	}
+	return -1
+}
+
+// rowOf finds the call's row; a call hidden in a collapsed subagent maps
+// to the subagent's row.
+func rowOf(rows []toolRow, call *toolCall, parentID string) int {
+	if index := slices.IndexFunc(rows, func(row toolRow) bool { return row.call == call }); index >= 0 {
+		return index
+	}
+	return slices.IndexFunc(rows, func(row toolRow) bool { return row.call != nil && row.call.called.ID == parentID })
+}
+
+// stepRow moves from a call row by delta call rows, staying in the list.
+func stepRow(rows []toolRow, from, delta int) int {
+	target := from
+	for index := from + delta; index >= 0 && index < len(rows); index += delta {
+		if rows[index].call != nil {
+			target = index
+			break
+		}
+	}
+	return target
+}
+
+func renderToolRow(row toolRow, rootDir string, width int, selected, expanded bool) string {
+	if row.call == nil {
+		return dimStyle.Render(truncate(fmt.Sprintf("turn %d", row.turn), width))
+	}
+	call := row.call
+	indent := strings.Repeat("  ", row.depth+1)
+	if call.isSubagent() && len(call.subagentCalls) > 0 {
+		fold := "▸ "
+		if expanded {
+			fold = "▾ "
+		}
+		indent = strings.Repeat("  ", row.depth) + fold
+	}
+	icon := statusIcon(call)
+	name := callName(call.called.Name)
+	stat := callStat(call)
+	room := width - lipgloss.Width(indent) - 2 - lipgloss.Width(stat) - 1
+	label := fmt.Sprintf("%-6s %s", name, callArgument(call, rootDir))
+	label = truncate(label, max(room, 4))
+	gap := max(width-lipgloss.Width(indent)-2-lipgloss.Width(label)-lipgloss.Width(stat), 1)
+	if selected {
+		plainIcon := ansiStrip(icon)
+		return selectedStyle.Render(indent + plainIcon + " " + label + strings.Repeat(" ", gap) + stat)
+	}
+	return indent + icon + " " + label + strings.Repeat(" ", gap) + dimStyle.Render(stat)
+}
+
+func statusIcon(call *toolCall) string {
+	status := call.status()
+	if call.isSubagent() && call.subagentRunning() {
+		status = callRunning
+	}
+	switch status {
+	case callRunning:
+		return toolStyle.Render("◌")
+	case callFailed:
+		return errorStyle.Render("✗")
+	case callDenied:
+		return warningStyle.Render("⊘")
+	case callInterrupted:
+		return warningStyle.Render("■")
+	}
+	return doneStyle.Render("✓")
+}
+
+func statusWord(call *toolCall) string {
+	if call.isSubagent() && call.status() == callDone && call.subagentRunning() {
+		return "running in the background"
+	}
+	switch call.status() {
+	case callRunning:
+		return "running"
+	case callFailed:
+		return "failed"
+	case callDenied:
+		return "denied"
+	case callInterrupted:
+		return "interrupted"
+	}
+	return "done"
+}
+
+// callName shortens MCP tools to the tool's own name.
+func callName(toolName string) string {
+	if server, isMCP := mcpServer(toolName); isMCP {
+		return strings.TrimPrefix(toolName, "mcp__"+server+"__")
+	}
+	return toolName
+}
+
+// callArgument is what the list shows of a call's input.
+func callArgument(call *toolCall, rootDir string) string {
+	input := call.called.Input
+	text := func(key string) string {
+		value, _ := input[key].(string)
+		return value
+	}
+	switch call.called.Name {
+	case "Bash":
+		return firstLine(text("command"))
+	case "Read", "Edit", "MultiEdit", "Write":
+		return relativePath(text("file_path"), rootDir)
+	case "NotebookEdit":
+		return relativePath(text("notebook_path"), rootDir)
+	case "Grep", "Glob":
+		argument := text("pattern")
+		if path := text("path"); path != "" {
+			argument += " in " + relativePath(path, rootDir)
+		}
+		return argument
+	case "WebFetch":
+		return text("url")
+	case "WebSearch":
+		return text("query")
+	case "Agent", "Task":
+		return joinNonEmpty(" · ", text("subagent_type"), text("description"))
+	}
+	firstText := ""
+	for _, key := range slices.Sorted(maps.Keys(input)) {
+		if value, isText := input[key].(string); isText && value != "" {
+			firstText = firstLine(value)
+			break
+		}
+	}
+	if server, isMCP := mcpServer(call.called.Name); isMCP {
+		return joinNonEmpty(" · ", server, firstText)
+	}
+	return firstText
+}
+
+// callStat is the list's short figure: lines changed, calls of a
+// subagent, or how long the call took.
+func callStat(call *toolCall) string {
+	var parts []string
+	if added, removed, known := lineCounts(call); known {
+		parts = append(parts, fmt.Sprintf("+%d −%d", added, removed))
+	}
+	if call.isSubagent() && len(call.subagentCalls) > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s", len(call.subagentCalls), plural(len(call.subagentCalls), "call", "calls")))
+	}
+	if duration := callDuration(call); duration > 0 {
+		parts = append(parts, shortDuration(duration))
+	}
+	return strings.Join(parts, " · ")
+}
+
+func lineCounts(call *toolCall) (int, int, bool) {
+	if call.finished == nil || call.finished.Edit == nil {
+		return 0, 0, false
+	}
+	stats := domain.StatsOf([]domain.FileDiff{{Hunks: call.finished.Edit.Hunks}})
+	return stats.LinesAdded, stats.LinesRemoved, true
+}
+
+// callDuration prefers a subagent's own measure, which a background run
+// only has once it ended.
+func callDuration(call *toolCall) time.Duration {
+	if call.finished == nil {
+		return 0
+	}
+	if subagent := call.finished.Subagent; subagent != nil && subagent.Duration > 0 {
+		return subagent.Duration
+	}
+	return call.finished.Duration()
+}
+
+func shortDuration(duration time.Duration) string {
+	if duration < time.Minute {
+		return fmt.Sprintf("%.1fs", duration.Seconds())
+	}
+	return duration.Round(time.Second).String()
+}
+
+func relativePath(path, rootDir string) string {
+	if rootDir == "" {
+		return path
+	}
+	if path == rootDir {
+		return "."
+	}
+	if rest, inside := strings.CutPrefix(path, strings.TrimSuffix(rootDir, "/")+"/"); inside {
+		return rest
+	}
+	return path
+}
+
+func firstLine(text string) string {
+	line, rest, multiline := strings.Cut(strings.TrimSpace(text), "\n")
+	if multiline && strings.TrimSpace(rest) != "" {
+		return line + " …"
+	}
+	return line
+}
+
+func joinNonEmpty(separator string, parts ...string) string {
+	return strings.Join(slices.DeleteFunc(parts, func(part string) bool { return part == "" }), separator)
+}

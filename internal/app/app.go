@@ -1,0 +1,59 @@
+// Package app is the composition root.
+package app
+
+import (
+	"context"
+	"errors"
+	"os"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/inbound/cli"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/claudestream"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/fsstate"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/git"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/localprocess"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/service/chat"
+)
+
+func Run(ctx context.Context) error {
+	return cli.New(openChat).ExecuteContext(ctx)
+}
+
+// ExitCode passes on the exit status of a process butterbot ran.
+func ExitCode(err error) int {
+	if exitError, ok := errors.AsType[*port.ExitError](err); ok {
+		return exitError.Code
+	}
+	return 1
+}
+
+func openChat(ctx context.Context, settings cli.Settings) (port.Chat, error) {
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return nil, err
+	}
+	home, _ := os.UserHomeDir()
+	layout, err := fsstate.Locate(ctx, fsstate.LayoutOptions{
+		WorkingDir: workingDir,
+		Home:       home,
+		Dir:        settings.Dir,
+		StateDir:   settings.StateDir,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := layout.Ensure(); err != nil {
+		return nil, err
+	}
+	return newChat(layout, claudestream.NewLauncher(localprocess.Spawner{}, settings.AgentCommand)), nil
+}
+
+func newChat(layout fsstate.Layout, launcher port.AgentLauncher) *chat.Service {
+	return chat.New(chat.Dependencies{
+		Workspace:     git.NewWorkspaceSource(layout.Root),
+		Launcher:      launcher,
+		Snapshots:     git.NewSnapshotStore(layout.SnapshotsDir(), layout.WorkspaceKey()),
+		Conversations: fsstate.NewConversationStore(layout.SessionsDir()),
+		DiffRenderer:  git.NewDiffRenderer(layout.SnapshotsDir()),
+	})
+}

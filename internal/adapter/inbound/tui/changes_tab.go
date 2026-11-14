@@ -1,0 +1,588 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
+)
+
+// changesScope picks the Changes tab's diff: the whole branch or one turn.
+type changesScope struct {
+	branch bool
+	// latest shows the newest turn, also after another one is recorded.
+	latest bool
+	turn   int
+}
+
+// diffKey names one load of a scope's diff. A turn's diff never changes;
+// the branch's does, so its loads are told apart by generation.
+type diffKey struct {
+	turn       int
+	generation int
+}
+
+type loadedDiff struct {
+	pending bool
+	diffs   []domain.RenderedDiff
+	err     error
+}
+
+type diffLoadedMsg struct {
+	key   diffKey
+	diffs []domain.RenderedDiff
+	err   error
+}
+
+// changesState is the Changes tab's state; files are selected by repo and
+// path, so the selection survives reloads.
+type changesState struct {
+	scope            changesScope
+	branchGeneration int
+	// branchStale defers a reload of the branch while lines are selected.
+	branchStale  bool
+	selectedRepo string
+	selectedPath string
+	listOffset   int
+	// linesFocused sends j/k to the diff's cursor instead of the file list.
+	linesFocused bool
+	cursor       int
+	diffOffset   int
+	// cursorFor is the file and scope the cursor belongs to; another one
+	// starts at its first change.
+	cursorFor string
+	review    reviewState
+}
+
+// changeRow is a line of the file list: a repo, or a file of it.
+type changeRow struct {
+	repo      string
+	diffIndex int
+	// fileIndex is -1 for the repo's own row.
+	fileIndex int
+}
+
+// shownTurn is the turn index the scope shows, 0 for the branch or when
+// there are no turns yet.
+func (chatModel model) shownTurn() int {
+	scope := chatModel.diffPane.scope
+	if scope.branch {
+		return 0
+	}
+	if scope.latest {
+		if turns := chatModel.chat.Turns(); len(turns) > 0 {
+			return turns[len(turns)-1].Index
+		}
+		return 0
+	}
+	return scope.turn
+}
+
+// diffKey is the load the tab shows; false when there is nothing to load,
+// and emptyReason then says why.
+func (chatModel model) diffKey() (diffKey, bool) {
+	if chatModel.diffPane.scope.branch {
+		return diffKey{generation: chatModel.diffPane.branchGeneration}, true
+	}
+	turnIndex := chatModel.shownTurn()
+	if turnIndex == 0 || chatModel.emptyReason() != "" {
+		return diffKey{}, false
+	}
+	return diffKey{turn: turnIndex}, true
+}
+
+// emptyReason explains a turn scope that has no diff to load.
+func (chatModel model) emptyReason() string {
+	if chatModel.diffPane.scope.branch {
+		return ""
+	}
+	turnIndex := chatModel.shownTurn()
+	if turnIndex == 0 {
+		return "No turns yet. t shows the branch."
+	}
+	turns := chatModel.chat.Turns()
+	position := slices.IndexFunc(turns, func(turn domain.Turn) bool { return turn.Index == turnIndex })
+	if position < 0 {
+		return fmt.Sprintf("Turn %d is unknown.", turnIndex)
+	}
+	turn := turns[position]
+	for repo := range turn.After {
+		if _, recorded := turn.Before[repo]; recorded {
+			return ""
+		}
+	}
+	return fmt.Sprintf("Turn %d has no snapshots: its changes are unknown.", turnIndex)
+}
+
+func (chatModel model) shownDiff() *loadedDiff {
+	key, known := chatModel.diffKey()
+	if !known {
+		return nil
+	}
+	return chatModel.diffs[key]
+}
+
+// requestDiff loads the shown scope's diff once, while the tab is on screen.
+func (chatModel *model) requestDiff() tea.Cmd {
+	if !chatModel.pane.open || chatModel.pane.tab != changesTab {
+		return nil
+	}
+	key, known := chatModel.diffKey()
+	if !known {
+		return nil
+	}
+	if _, requested := chatModel.diffs[key]; requested {
+		return nil
+	}
+	chatModel.diffs[key] = &loadedDiff{pending: true}
+	return renderDiffCmd(chatModel.ctx, chatModel.chat, key)
+}
+
+func renderDiffCmd(ctx context.Context, chat port.ChatSession, key diffKey) tea.Cmd {
+	return func() tea.Msg {
+		diffs, err := chat.RenderDiff(ctx, port.DiffScope{Turn: key.turn}, port.DiffTarget{})
+		return diffLoadedMsg{key: key, diffs: diffs, err: err}
+	}
+}
+
+// reloadDiff drops the shown scope's diff, so it is loaded again.
+func (chatModel *model) reloadDiff() {
+	if chatModel.diffPane.scope.branch {
+		chatModel.advanceBranch()
+		return
+	}
+	if key, known := chatModel.diffKey(); known {
+		delete(chatModel.diffs, key)
+	}
+}
+
+func (chatModel *model) advanceBranch() {
+	delete(chatModel.diffs, diffKey{generation: chatModel.diffPane.branchGeneration})
+	chatModel.diffPane.branchGeneration++
+	chatModel.diffPane.branchStale = false
+}
+
+// turnRecorded keeps the tab current: the branch is reloaded and a tab
+// following the latest turn moves on to it. It stays where it is while
+// lines are selected, and when the new turn changed nothing, e.g. one
+// answering a comment, so the commented diff stays in view.
+func (chatModel *model) turnRecorded(turn domain.Turn) {
+	state := &chatModel.diffPane
+	unchanged := turn.Stats != nil && turn.Stats.FilesChanged == 0
+	if state.scope.latest && !state.scope.branch && (state.review.active() || unchanged) {
+		if turns := chatModel.chat.Turns(); len(turns) > 1 && turns[len(turns)-1].Index == turn.Index {
+			state.scope.latest = false
+			state.scope.turn = turns[len(turns)-2].Index
+		}
+	}
+	if state.review.active() && state.scope.branch {
+		state.branchStale = true
+		return
+	}
+	chatModel.advanceBranch()
+}
+
+func (chatModel *model) toggleScope() {
+	scope := &chatModel.diffPane.scope
+	scope.branch = !scope.branch
+	if !scope.branch && !scope.latest && scope.turn == 0 {
+		scope.latest = true
+	}
+}
+
+// stepTurn moves to an earlier (delta < 0) or later turn; from the branch
+// it goes to the latest turn.
+func (chatModel *model) stepTurn(delta int) {
+	turns := chatModel.chat.Turns()
+	if len(turns) == 0 {
+		return
+	}
+	scope := &chatModel.diffPane.scope
+	position := len(turns) - 1
+	if !scope.branch {
+		current := chatModel.shownTurn()
+		if found := slices.IndexFunc(turns, func(turn domain.Turn) bool { return turn.Index == current }); found >= 0 {
+			position = max(min(found+delta, len(turns)-1), 0)
+		}
+	}
+	scope.branch = false
+	scope.turn = turns[position].Index
+	scope.latest = position == len(turns)-1
+}
+
+func (chatModel model) scopeLabel() string {
+	if chatModel.diffPane.scope.branch {
+		return "branch"
+	}
+	turnIndex := chatModel.shownTurn()
+	if turnIndex == 0 {
+		return "no turns"
+	}
+	turns := chatModel.chat.Turns()
+	return fmt.Sprintf("turn %d of %d", turnIndex, turns[len(turns)-1].Index)
+}
+
+func changeRows(diffs []domain.RenderedDiff) []changeRow {
+	var rows []changeRow
+	for diffIndex, diff := range diffs {
+		if len(diff.Files) == 0 {
+			continue
+		}
+		rows = append(rows, changeRow{repo: diff.Files[0].Repo, diffIndex: diffIndex, fileIndex: -1})
+		for fileIndex, file := range diff.Files {
+			rows = append(rows, changeRow{repo: file.Repo, diffIndex: diffIndex, fileIndex: fileIndex})
+		}
+	}
+	return rows
+}
+
+// selectedRow is the selected file's row, the first file's when the
+// selected one is gone; -1 without files.
+func (state changesState) selectedRow(loaded *loadedDiff, rows []changeRow) int {
+	first := -1
+	for index, row := range rows {
+		if row.fileIndex < 0 {
+			continue
+		}
+		if first < 0 {
+			first = index
+		}
+		file := loaded.diffs[row.diffIndex].Files[row.fileIndex]
+		if file.Repo == state.selectedRepo && file.Path() == state.selectedPath {
+			return index
+		}
+	}
+	return first
+}
+
+// selectedFile is the file whose diff the tab shows.
+func (chatModel model) selectedFile() (domain.RenderedDiff, int, bool) {
+	loaded := chatModel.shownDiff()
+	if loaded == nil || loaded.pending || loaded.err != nil {
+		return domain.RenderedDiff{}, 0, false
+	}
+	rows := changeRows(loaded.diffs)
+	index := chatModel.diffPane.selectedRow(loaded, rows)
+	if index < 0 {
+		return domain.RenderedDiff{}, 0, false
+	}
+	return loaded.diffs[rows[index].diffIndex], rows[index].fileIndex, true
+}
+
+// fileRows are the diff rows shown for a file: its hunks, or its header
+// when it has none, e.g. a binary file.
+func fileRows(diff domain.RenderedDiff, fileIndex int) []domain.DiffRow {
+	showHeader := len(diff.Files[fileIndex].Hunks) == 0
+	var rows []domain.DiffRow
+	for _, row := range diff.Rows {
+		if row.File == fileIndex && (row.Kind != domain.RowFileHeader || showHeader) {
+			rows = append(rows, row)
+		}
+	}
+	return rows
+}
+
+func (chatModel model) shownRows() []domain.DiffRow {
+	diff, fileIndex, known := chatModel.selectedFile()
+	if !known {
+		return nil
+	}
+	return fileRows(diff, fileIndex)
+}
+
+// diffRowsHeight is how many diff rows fit below the fallback note and
+// above the comment editor.
+func (chatModel model) diffRowsHeight() int {
+	loaded := chatModel.shownDiff()
+	if loaded == nil || loaded.pending {
+		return 1
+	}
+	_, diffHeight := paneHeights(chatModel.bodyHeight(), len(changeRows(loaded.diffs)))
+	if diff, _, known := chatModel.selectedFile(); known && diff.Fallback != "" {
+		diffHeight--
+	}
+	if chatModel.diffPane.review.composing {
+		diffHeight -= commentEditorHeight
+	}
+	return max(diffHeight, 1)
+}
+
+// syncChanges keeps the selected file and the cursor in view; another
+// file starts with the cursor on its first change.
+func (chatModel *model) syncChanges() {
+	state := &chatModel.diffPane
+	loaded := chatModel.shownDiff()
+	if loaded == nil || loaded.pending || loaded.err != nil {
+		return
+	}
+	rows := changeRows(loaded.diffs)
+	index := state.selectedRow(loaded, rows)
+	if index < 0 {
+		return
+	}
+	file := loaded.diffs[rows[index].diffIndex].Files[rows[index].fileIndex]
+	state.selectedRepo, state.selectedPath = file.Repo, file.Path()
+
+	listHeight, _ := paneHeights(chatModel.bodyHeight(), len(rows))
+	top := index
+	if top > 0 && rows[top-1].fileIndex < 0 {
+		top--
+	}
+	offset := min(state.listOffset, top)
+	offset = max(offset, index-listHeight+1)
+	state.listOffset = max(min(offset, len(rows)-listHeight), 0)
+
+	diffRows := chatModel.shownRows()
+	cursorFor := fmt.Sprintf("%s/%s@%d", file.Repo, file.Path(), chatModel.shownTurn())
+	if state.cursorFor != cursorFor {
+		state.cursorFor, state.cursor, state.diffOffset = cursorFor, firstChange(diffRows, file), 0
+		state.review = reviewState{}
+	}
+	state.cursor = max(min(state.cursor, len(diffRows)-1), 0)
+	rowsHeight := chatModel.diffRowsHeight()
+	diffOffset := state.diffOffset
+	if state.linesFocused {
+		diffOffset = min(diffOffset, state.cursor)
+		diffOffset = max(diffOffset, state.cursor-rowsHeight+1)
+	}
+	state.diffOffset = max(min(diffOffset, len(diffRows)-rowsHeight), 0)
+}
+
+func firstChange(rows []domain.DiffRow, file domain.FileDiff) int {
+	for index, row := range rows {
+		if row.Kind == domain.RowLine && file.Hunks[row.Hunk].Lines[row.Line].Kind != domain.LineContext {
+			return index
+		}
+	}
+	return 0
+}
+
+func (chatModel *model) stepFile(delta int) {
+	loaded := chatModel.shownDiff()
+	if loaded == nil || loaded.pending || loaded.err != nil {
+		return
+	}
+	rows := changeRows(loaded.diffs)
+	index := chatModel.diffPane.selectedRow(loaded, rows)
+	if index < 0 {
+		return
+	}
+	for next := index + delta; next >= 0 && next < len(rows); next += delta {
+		if rows[next].fileIndex >= 0 {
+			file := loaded.diffs[rows[next].diffIndex].Files[rows[next].fileIndex]
+			chatModel.diffPane.selectedRepo, chatModel.diffPane.selectedPath = file.Repo, file.Path()
+			return
+		}
+	}
+}
+
+func (chatModel *model) scrollDiff(delta int) {
+	state := &chatModel.diffPane
+	rowCount := len(chatModel.shownRows())
+	if state.linesFocused {
+		state.cursor = max(min(state.cursor+delta, rowCount-1), 0)
+	}
+	state.diffOffset = max(min(state.diffOffset+delta, rowCount-chatModel.diffRowsHeight()), 0)
+}
+
+// handleChangesKey takes the Changes tab's keys; false leaves the key to
+// the pane.
+func (chatModel *model) handleChangesKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	state := &chatModel.diffPane
+	if state.review.composing {
+		return chatModel.handleCommentKey(msg), true
+	}
+	switch keystroke := msg.String(); keystroke {
+	case "esc":
+		switch {
+		case state.review.selecting:
+			chatModel.endSelection()
+		case state.linesFocused:
+			state.linesFocused = false
+		default:
+			return nil, false
+		}
+	case "j", "down":
+		if state.linesFocused {
+			state.cursor = min(state.cursor+1, len(chatModel.shownRows())-1)
+		} else {
+			chatModel.stepFile(1)
+		}
+	case "k", "up":
+		if state.linesFocused {
+			state.cursor = max(state.cursor-1, 0)
+		} else {
+			chatModel.stepFile(-1)
+		}
+	case "enter", "l", "right":
+		if len(chatModel.shownRows()) > 0 {
+			state.linesFocused = true
+		}
+	case "h", "left":
+		if !state.review.selecting {
+			state.linesFocused = false
+		}
+	case "g", "home":
+		state.cursor, state.diffOffset = 0, 0
+	case "G", "end":
+		state.cursor = len(chatModel.shownRows()) - 1
+		state.diffOffset = len(chatModel.shownRows())
+	case "pgdown":
+		chatModel.scrollDiff(chatModel.diffRowsHeight() - 1)
+	case "pgup":
+		chatModel.scrollDiff(1 - chatModel.diffRowsHeight())
+	case "t", "[", "]":
+		if state.review.active() {
+			chatModel.notice = "finish or cancel the selection first"
+			return nil, true
+		}
+		switch keystroke {
+		case "t":
+			chatModel.toggleScope()
+		case "[":
+			chatModel.stepTurn(-1)
+		case "]":
+			chatModel.stepTurn(1)
+		}
+		if state.branchStale {
+			chatModel.advanceBranch()
+		}
+	case "r":
+		if !state.review.active() {
+			chatModel.reloadDiff()
+		}
+	case "v":
+		chatModel.toggleSelection()
+	case "c":
+		return chatModel.startComment(), true
+	case "D", "S":
+		return chatModel.openHostView(keystroke == "S"), true
+	default:
+		return nil, false
+	}
+	return nil, true
+}
+
+func (chatModel model) changesKeys() []string {
+	review := chatModel.diffPane.review
+	switch {
+	case review.composing:
+		return []string{"enter send", "shift+enter newline", "esc cancel"}
+	case review.selecting:
+		return []string{"j/k extend", "c comment", "esc cancel"}
+	case chatModel.diffPane.linesFocused:
+		return []string{"j/k line", "v select", "c comment", "pgup/pgdown scroll", "D host view", "S side by side", "esc files"}
+	}
+	return []string{"j/k file", "enter lines", "t turn/branch", "[/] turn", "D host view", "S side by side", "r reload", "tab tools", "esc close"}
+}
+
+// changesLines is the tab below its tab bar, height lines of width cells.
+func (chatModel model) changesLines(width, height int) []string {
+	if reason := chatModel.emptyReason(); reason != "" {
+		return []string{dimStyle.Render(truncate(reason, width))}
+	}
+	loaded := chatModel.shownDiff()
+	switch {
+	case loaded == nil || loaded.pending:
+		return []string{dimStyle.Render("loading…")}
+	case loaded.err != nil:
+		return styledBlock("diff: "+loaded.err.Error(), width, errorStyle)
+	case len(loaded.diffs) == 0:
+		message := "No changes on the branch."
+		if turnIndex := chatModel.shownTurn(); turnIndex > 0 {
+			message = fmt.Sprintf("Turn %d changed no files.", turnIndex)
+		}
+		return []string{dimStyle.Render(message)}
+	}
+	state := chatModel.diffPane
+	rows := changeRows(loaded.diffs)
+	selected := state.selectedRow(loaded, rows)
+	listHeight, diffHeight := paneHeights(height+1, len(rows))
+	var lines []string
+	for index := state.listOffset; index < min(state.listOffset+listHeight, len(rows)); index++ {
+		lines = append(lines, renderChangeRow(loaded.diffs[rows[index].diffIndex], rows[index], width, index == selected))
+	}
+	for len(lines) < listHeight {
+		lines = append(lines, "")
+	}
+	lines = append(lines, dimStyle.Render(strings.Repeat("─", width)))
+	return append(lines, chatModel.diffLines(width, diffHeight)...)
+}
+
+func (chatModel model) diffLines(width, height int) []string {
+	diff, fileIndex, known := chatModel.selectedFile()
+	if !known {
+		return nil
+	}
+	var lines []string
+	if diff.Fallback != "" {
+		lines = append(lines, dimStyle.Render(truncate("plain colours: "+diff.Fallback, width)))
+	}
+	state := chatModel.diffPane
+	rows := fileRows(diff, fileIndex)
+	file := diff.Files[fileIndex]
+	from, to := state.review.rangeOf(state.cursor)
+	rowsHeight := chatModel.diffRowsHeight()
+	for index := state.diffOffset; index < min(state.diffOffset+rowsHeight, len(rows)); index++ {
+		row := rows[index]
+		gutter := " "
+		switch {
+		case state.review.selecting && index >= from && index <= to:
+			gutter = warningStyle.Render("┃")
+		case state.linesFocused && index == state.cursor:
+			gutter = lipgloss.NewStyle().Bold(true).Render("›")
+		}
+		marker := " "
+		if row.Kind == domain.RowLine && chatModel.commented[markOf(file.Repo, file.Path(), file.Hunks[row.Hunk].Lines[row.Line])] {
+			marker = cardTitleStyle.Render("●")
+		}
+		text := row.Colored
+		if text == "" {
+			text = row.Plain
+		}
+		lines = append(lines, gutter+marker+fitLine(text, max(width-2, 1)))
+	}
+	if state.review.composing {
+		for len(lines) < height-commentEditorHeight {
+			lines = append(lines, "")
+		}
+		lines = append(lines, chatModel.commentEditorLines(width)...)
+	}
+	return lines
+}
+
+func renderChangeRow(diff domain.RenderedDiff, row changeRow, width int, selected bool) string {
+	if row.fileIndex < 0 {
+		stats := domain.StatsOf(diff.Files)
+		stat := fmt.Sprintf("%d %s +%d −%d", stats.FilesChanged, plural(stats.FilesChanged, "file", "files"), stats.LinesAdded, stats.LinesRemoved)
+		label := truncate(row.repo, max(width-lipgloss.Width(stat)-1, 4))
+		gap := max(width-lipgloss.Width(label)-lipgloss.Width(stat), 1)
+		return lipgloss.NewStyle().Bold(true).Render(label) + strings.Repeat(" ", gap) + dimStyle.Render(stat)
+	}
+	file := diff.Files[row.fileIndex]
+	stats := domain.StatsOf([]domain.FileDiff{file})
+	stat := fmt.Sprintf("+%d −%d", stats.LinesAdded, stats.LinesRemoved)
+	if file.Binary {
+		stat = "binary"
+	}
+	letter, letterStyle := "M", toolStyle
+	switch file.Status {
+	case domain.FileAdded:
+		letter, letterStyle = "A", addedStyle
+	case domain.FileDeleted:
+		letter, letterStyle = "D", removedStyle
+	}
+	indent := "  "
+	label := truncate(file.Path(), max(width-len(indent)-2-lipgloss.Width(stat)-1, 4))
+	gap := max(width-len(indent)-2-lipgloss.Width(label)-lipgloss.Width(stat), 1)
+	if selected {
+		return selectedStyle.Render(indent + letter + " " + label + strings.Repeat(" ", gap) + stat)
+	}
+	return indent + letterStyle.Render(letter) + " " + label + strings.Repeat(" ", gap) + dimStyle.Render(stat)
+}

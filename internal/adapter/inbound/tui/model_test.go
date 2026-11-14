@@ -1,0 +1,413 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
+)
+
+type fakeChat struct {
+	port.ChatSession
+	history    []domain.ChatEntry
+	turns      []domain.Turn
+	sent       []string
+	interrupts int
+	answers    map[string]domain.PermissionDecision
+	changes    []domain.FileChange
+	rendered   domain.RenderedDiff
+	renderErr  error
+
+	diffs        map[int][]domain.RenderedDiff
+	diffErrors   map[int]error
+	diffRequests []int
+	hostViews    []string
+	reviews      [][]domain.ReviewComment
+}
+
+func (chat *fakeChat) RenderChange(_ context.Context, change domain.FileChange) (domain.RenderedDiff, error) {
+	chat.changes = append(chat.changes, change)
+	return chat.rendered, chat.renderErr
+}
+
+func (chat *fakeChat) History() []domain.ChatEntry { return chat.history }
+func (chat *fakeChat) Turns() []domain.Turn        { return chat.turns }
+func (chat *fakeChat) Send(_ context.Context, text string) error {
+	chat.sent = append(chat.sent, text)
+	return nil
+}
+func (chat *fakeChat) Interrupt(context.Context) error {
+	chat.interrupts++
+	return nil
+}
+func (chat *fakeChat) AnswerPermission(_ context.Context, requestID string, decision domain.PermissionDecision) error {
+	if chat.answers == nil {
+		chat.answers = map[string]domain.PermissionDecision{}
+	}
+	chat.answers[requestID] = decision
+	return nil
+}
+
+func newTestModel(chat *fakeChat) model {
+	chatModel := newModel(context.Background(), chat, Options{Name: "work", Branch: "main", RootDir: "/work"})
+	updated, _ := chatModel.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	return updated.(model)
+}
+
+func press(t *testing.T, chatModel model, keys ...tea.KeyPressMsg) (model, tea.Cmd) {
+	t.Helper()
+	var cmd tea.Cmd
+	for _, key := range keys {
+		var updated tea.Model
+		updated, cmd = chatModel.Update(key)
+		chatModel = updated.(model)
+	}
+	return chatModel, cmd
+}
+
+func typeText(t *testing.T, chatModel model, text string) model {
+	t.Helper()
+	for _, character := range text {
+		chatModel, _ = press(t, chatModel, tea.KeyPressMsg{Code: character, Text: string(character)})
+	}
+	return chatModel
+}
+
+func apply(chatModel model, updates ...domain.ChatUpdate) model {
+	for _, update := range updates {
+		updated, _ := chatModel.Update(updateMsg{update: update})
+		chatModel = updated.(model)
+	}
+	return chatModel
+}
+
+func plainView(chatModel model) string {
+	return stripANSI(chatModel.View().Content)
+}
+
+func stripANSI(text string) string {
+	var plain strings.Builder
+	for index := 0; index < len(text); index++ {
+		if text[index] == 0x1b {
+			for index < len(text) && !(text[index] >= 'a' && text[index] <= 'z' || text[index] >= 'A' && text[index] <= 'Z') {
+				index++
+			}
+			continue
+		}
+		plain.WriteByte(text[index])
+	}
+	return plain.String()
+}
+
+var (
+	enterKey = tea.KeyPressMsg{Code: tea.KeyEnter}
+	escKey   = tea.KeyPressMsg{Code: tea.KeyEscape}
+	ctrlC    = tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+)
+
+func TestSendsInputOnEnter(t *testing.T) {
+	chat := &fakeChat{}
+	chatModel := typeText(t, newTestModel(chat), "fix it")
+	chatModel, _ = press(t, chatModel, enterKey)
+	if len(chat.sent) != 1 || chat.sent[0] != "fix it" {
+		t.Errorf("sent %q", chat.sent)
+	}
+	if chatModel.input.Value() != "" {
+		t.Errorf("input not cleared: %q", chatModel.input.Value())
+	}
+	press(t, chatModel, enterKey)
+	if len(chat.sent) != 1 {
+		t.Error("empty input sent")
+	}
+}
+
+func TestShowsTheConversation(t *testing.T) {
+	chat := &fakeChat{history: []domain.ChatEntry{domain.UserText{Text: "earlier question"}}}
+	chatModel := newTestModel(chat)
+	chatModel = apply(chatModel,
+		domain.SessionBound{SessionID: "23f19692-c2ab", Model: "haiku"},
+		domain.EntryAdded{Entry: domain.UserText{Text: "run the tests"}},
+		domain.TurnStarted{Index: 1},
+		domain.EntryAdded{Entry: domain.ToolCalled{ID: "t1", Name: "Bash", Input: map[string]any{"command": "go test /work/api/..."}}},
+		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "t1", Output: "ok\nok\nok"}},
+		domain.ReplyStreamed{Text: "All "},
+		domain.ReplyStreamed{Text: "tests "},
+	)
+	view := plainView(chatModel)
+	for _, want := range []string{"earlier question", "› run the tests", "⚙ Ran 1 command", "▸", "All tests", "work · main · haiku", "turn 1 · ", "working", "23f19692", "esc interrupt"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view lacks %q:\n%s", want, view)
+		}
+	}
+
+	chatModel = apply(chatModel,
+		domain.EntryAdded{Entry: domain.AgentReply{Text: "All tests pass."}},
+		domain.EntryAdded{Entry: domain.TurnRecorded{Turn: domain.Turn{Index: 1, Duration: 2 * time.Second, CostUSD: 0.04, Stats: &domain.TurnStats{FilesChanged: 2, LinesAdded: 12, LinesRemoved: 4}}}},
+	)
+	view = plainView(chatModel)
+	if strings.Count(view, "All tests") != 1 || !strings.Contains(view, "All tests pass.") {
+		t.Errorf("streamed text not replaced by the reply:\n%s", view)
+	}
+	if !strings.Contains(view, "── turn 1 · 2s · 2 files +12 −4 · $0.04 ──") || !strings.Contains(view, "turn 1 · idle") {
+		t.Errorf("turn not closed:\n%s", view)
+	}
+}
+
+func TestPermissionPrompt(t *testing.T) {
+	chat := &fakeChat{}
+	chatModel := apply(newTestModel(chat),
+		domain.TurnStarted{Index: 1},
+		domain.PermissionAsked{Request: domain.PermissionRequested{
+			RequestID: "p1", Tool: "Edit", Description: "Fix the typo",
+			Input: map[string]any{"file_path": "/work/a.go", "old_string": "teh", "new_string": "the"},
+		}},
+		domain.PermissionAsked{Request: domain.PermissionRequested{RequestID: "p2", Tool: "Bash", Input: map[string]any{"command": "rm -rf build"}}},
+	)
+	view := plainView(chatModel)
+	for _, want := range []string{"Allow Edit?", "Fix the typo", "- teh", "+ the", "y allow · n deny · 1 more waiting"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view lacks %q:\n%s", want, view)
+		}
+	}
+
+	chatModel = typeText(t, chatModel, "x")
+	if chatModel.input.Value() != "" {
+		t.Error("typing went to the input while a permission is open")
+	}
+	chatModel = typeText(t, chatModel, "y")
+	chatModel = typeText(t, chatModel, "n")
+	if !chat.answers["p1"].Allow || chat.answers["p2"].Allow || len(chatModel.permissions) != 0 {
+		t.Errorf("answers %+v, open %d", chat.answers, len(chatModel.permissions))
+	}
+	if strings.Contains(plainView(chatModel), "Allow") {
+		t.Error("prompt still shown")
+	}
+}
+
+func TestEscapeInterruptsAndCtrlCQuitsTwice(t *testing.T) {
+	chat := &fakeChat{}
+	chatModel := newTestModel(chat)
+	chatModel, _ = press(t, chatModel, escKey)
+	if chat.interrupts != 0 {
+		t.Error("interrupted while idle")
+	}
+	chatModel = apply(chatModel, domain.TurnStarted{Index: 1})
+	chatModel, _ = press(t, chatModel, escKey)
+	if chat.interrupts != 1 {
+		t.Errorf("interrupts %d", chat.interrupts)
+	}
+
+	chatModel = typeText(t, chatModel, "draft")
+	chatModel, cmd := press(t, chatModel, ctrlC)
+	if cmd != nil || chatModel.input.Value() != "" {
+		t.Error("ctrl+c with input should only clear it")
+	}
+	chatModel, cmd = press(t, chatModel, ctrlC)
+	if cmd != nil || !strings.Contains(plainView(chatModel), "ctrl+c again to quit") {
+		t.Error("first ctrl+c should arm quitting")
+	}
+	_, cmd = press(t, chatModel, ctrlC)
+	if cmd == nil {
+		t.Fatal("second ctrl+c does not quit")
+	}
+	if _, quits := cmd().(tea.QuitMsg); !quits {
+		t.Error("second ctrl+c does not quit")
+	}
+}
+
+func TestAgentStopped(t *testing.T) {
+	chat := &fakeChat{}
+	chatModel := apply(newTestModel(chat), domain.AgentStopped{Err: errors.New("exit status 1")})
+	chatModel = typeText(t, chatModel, "hello")
+	chatModel, _ = press(t, chatModel, enterKey)
+	if len(chat.sent) != 0 {
+		t.Error("sent to a stopped agent")
+	}
+	view := plainView(chatModel)
+	if !strings.Contains(view, "the agent stopped: exit status 1") || !strings.Contains(view, "stopped") || !strings.Contains(view, "ctrl+c quit") {
+		t.Errorf("view:\n%s", view)
+	}
+}
+
+func TestCommentCard(t *testing.T) {
+	comment := domain.ReviewComment{ID: "c1-1", Repo: "api", Path: "x.go", Turn: 2, Body: "Why this?", Excerpt: []domain.DiffLine{
+		{Kind: domain.LineRemoved, OldNo: 4, Text: "old"},
+		{Kind: domain.LineAdded, NewNo: 4, Text: "new"},
+	}}
+	card := stripANSI(renderCommentCard(comment, 60))
+	for _, want := range []string{"api/x.go:4 (turn 2)", "-   4 old", "+   4 new", "Why this?"} {
+		if !strings.Contains(card, want) {
+			t.Errorf("card lacks %q:\n%s", want, card)
+		}
+	}
+	if width := lipgloss.Width(card); width > 60 {
+		t.Errorf("card %d wide", width)
+	}
+}
+
+func called(id, name string, input map[string]any) domain.ChatUpdate {
+	return domain.EntryAdded{Entry: domain.ToolCalled{ID: id, Name: name, Input: input}}
+}
+
+func calledBy(parent, id, name string) domain.ChatUpdate {
+	return domain.EntryAdded{Entry: domain.ToolCalled{ID: id, Name: name, ParentToolUseID: parent}}
+}
+
+func finished(id string) domain.ChatUpdate {
+	return domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: id}}
+}
+
+func lineWith(t *testing.T, view, part string) string {
+	t.Helper()
+	for line := range strings.SplitSeq(view, "\n") {
+		if strings.Contains(line, part) {
+			return line
+		}
+	}
+	t.Fatalf("no line with %q:\n%s", part, view)
+	return ""
+}
+
+func TestToolCallsFormGroupsBetweenTexts(t *testing.T) {
+	chatModel := apply(newTestModel(&fakeChat{}),
+		domain.TurnStarted{Index: 1},
+		called("r1", "Read", nil), called("r2", "Read", nil), called("e1", "Edit", nil),
+		called("b1", "Bash", nil), called("g1", "Grep", nil), called("g2", "Glob", nil),
+		finished("r1"), finished("r2"), finished("e1"), finished("b1"), finished("g1"), finished("g2"),
+		domain.EntryAdded{Entry: domain.AgentReply{Text: "Looked around."}},
+		called("m1", "mcp__atlassian__getJiraIssue", nil), called("m2", "mcp__atlassian__search", nil),
+		called("m3", "mcp__atlassian__fetch", nil), called("w1", "Write", nil), called("x1", "ToolSearch", nil),
+		finished("m1"), finished("m2"), finished("m3"), finished("w1"), finished("x1"),
+	)
+	view := plainView(chatModel)
+	first := lineWith(t, view, "Read 2 files, edited 1, ran 1 command, searched 2 patterns")
+	if !strings.HasSuffix(strings.TrimSpace(first), "▸") {
+		t.Errorf("no hint: %q", first)
+	}
+	lineWith(t, view, "⚙ 3 calls to atlassian, wrote 1 file, used ToolSearch")
+	if strings.Count(view, "⚙") != 2 {
+		t.Errorf("want two groups:\n%s", view)
+	}
+}
+
+func TestGroupMarkers(t *testing.T) {
+	chatModel := apply(newTestModel(&fakeChat{}),
+		domain.TurnStarted{Index: 1},
+		called("b1", "Bash", nil), called("b2", "Bash", nil), called("e1", "Edit", nil),
+		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "b1", IsError: true}},
+		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "e1", IsError: true, NotRun: domain.NotRunDenied}},
+	)
+	running := lineWith(t, plainView(chatModel), "Ran 2 commands")
+	if strings.Contains(running, "⚙") || !strings.Contains(running, "✗") || !strings.Contains(running, "⊘") || strings.Contains(running, "■") {
+		t.Errorf("running group: %q", running)
+	}
+	if !chatModel.spinning {
+		t.Error("spinner not started")
+	}
+
+	chatModel = apply(chatModel, domain.EntryAdded{Entry: domain.TurnRecorded{Turn: domain.Turn{Index: 1, Status: domain.TurnFailed}}})
+	view := plainView(chatModel)
+	stopped := lineWith(t, view, "Ran 2 commands")
+	if !strings.Contains(stopped, "⚙") || !strings.Contains(stopped, "✗ ⊘ ■") {
+		t.Errorf("stopped group: %q", stopped)
+	}
+	lineWith(t, view, "── turn 1 stopped ──")
+	if strings.Contains(view, "turn 1 · 0s") {
+		t.Errorf("stopped turn with stats:\n%s", view)
+	}
+}
+
+func TestInterruptedResultMarksGroup(t *testing.T) {
+	chatModel := apply(newTestModel(&fakeChat{}),
+		called("b1", "Bash", nil),
+		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "b1", IsError: true, NotRun: domain.NotRunInterrupted}},
+	)
+	if line := lineWith(t, plainView(chatModel), "Ran 1 command"); !strings.Contains(line, "■") || strings.Contains(line, "✗") {
+		t.Errorf("line %q", line)
+	}
+}
+
+func TestSubagentsFoldIntoTheirCall(t *testing.T) {
+	chatModel := apply(newTestModel(&fakeChat{}),
+		domain.TurnStarted{Index: 1},
+		called("a1", "Agent", map[string]any{"subagent_type": "Explore", "description": "look"}),
+		called("a2", "Task", map[string]any{"subagent_type": "Explore"}),
+		called("r1", "Read", nil),
+		calledBy("a1", "s1", "Bash"), calledBy("a1", "s2", "Read"), calledBy("a2", "s3", "Grep"),
+		domain.EntryAdded{Entry: domain.AgentReply{Text: "subagent thoughts", ParentToolUseID: "a1"}},
+		finished("s1"), finished("r1"),
+	)
+	view := plainView(chatModel)
+	line := lineWith(t, view, "Ran 2 subagents (Explore, 3 calls), read 1 file")
+	if strings.Contains(line, "⚙") || strings.Contains(view, "subagent thoughts") || strings.Contains(view, "Ran 1 command") {
+		t.Errorf("subagent leaked into the chat:\n%s", view)
+	}
+
+	chatModel = apply(chatModel,
+		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "s2", IsError: true, NotRun: domain.NotRunDenied}},
+		finished("s3"), finished("a1"), finished("a2"),
+	)
+	line = lineWith(t, plainView(chatModel), "Ran 2 subagents (Explore), read 1 file")
+	if !strings.Contains(line, "⚙") || !strings.Contains(line, "⊘") {
+		t.Errorf("finished subagents: %q", line)
+	}
+}
+
+func TestBackgroundSubagentKeepsGroupRunning(t *testing.T) {
+	chatModel := apply(newTestModel(&fakeChat{}),
+		called("a1", "Agent", map[string]any{"subagent_type": "general-purpose", "run_in_background": true}),
+		finished("a1"),
+		domain.EntryAdded{Entry: domain.AgentReply{Text: "Started it."}},
+		calledBy("a1", "s1", "Bash"),
+		calledBy("unknown", "s2", "Bash"),
+	)
+	line := lineWith(t, plainView(chatModel), "Ran 1 subagent (general-purpose, 1 call)")
+	if strings.Contains(line, "⚙") {
+		t.Errorf("line %q", line)
+	}
+}
+
+func TestResumedOpenCallsAreStopped(t *testing.T) {
+	chat := &fakeChat{
+		history: []domain.ChatEntry{domain.ToolCalled{ID: "b1", Name: "Bash"}},
+		turns:   []domain.Turn{{Index: 4}},
+	}
+	view := plainView(newTestModel(chat))
+	if line := lineWith(t, view, "Ran 1 command"); !strings.Contains(line, "⚙") || !strings.Contains(line, "■") {
+		t.Errorf("line %q", line)
+	}
+	header := strings.SplitN(view, "\n", 2)[0]
+	if !strings.HasPrefix(header, "work · main") || !strings.HasSuffix(header, "turn 4 · idle") || strings.Contains(header, "haiku") {
+		t.Errorf("header %q", header)
+	}
+}
+
+func TestHeaderStates(t *testing.T) {
+	chatModel := apply(newTestModel(&fakeChat{}),
+		domain.SessionBound{SessionID: "s", Model: "claude-haiku-5-5"},
+		domain.TurnStarted{Index: 2},
+		domain.ThinkingStreamed{Text: "hm"},
+	)
+	header := strings.SplitN(plainView(chatModel), "\n", 2)[0]
+	if !strings.Contains(header, "work · main · haiku-5-5") || !strings.Contains(header, "turn 2 · ") || !strings.HasSuffix(header, "thinking") {
+		t.Errorf("header %q", header)
+	}
+	chatModel = apply(chatModel, domain.PermissionAsked{Request: domain.PermissionRequested{RequestID: "p", Tool: "Bash"}})
+	view := plainView(chatModel)
+	if header := strings.SplitN(view, "\n", 2)[0]; !strings.HasSuffix(header, "waiting for permission") {
+		t.Errorf("header %q", header)
+	}
+	if status := lineWith(t, view, "y allow · n deny · esc interrupt"); strings.Contains(status, "enter send") {
+		t.Errorf("status %q", status)
+	}
+	if width := lipgloss.Width(strings.SplitN(chatModel.View().Content, "\n", 2)[0]); width != 80 {
+		t.Errorf("header %d wide", width)
+	}
+}

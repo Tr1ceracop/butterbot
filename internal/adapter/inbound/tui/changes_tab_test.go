@@ -1,0 +1,396 @@
+package tui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
+)
+
+var ctrlD = tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl}
+
+func (chat *fakeChat) RenderDiff(_ context.Context, scope port.DiffScope, target port.DiffTarget) ([]domain.RenderedDiff, error) {
+	chat.diffRequests = append(chat.diffRequests, scope.Turn)
+	if err := chat.diffErrors[scope.Turn]; err != nil {
+		return nil, err
+	}
+	return chat.diffs[scope.Turn], nil
+}
+
+func (chat *fakeChat) HostDiffView(_ context.Context, scope port.DiffScope, target port.DiffTarget, sideBySide bool) (domain.HostCommand, error) {
+	chat.hostViews = append(chat.hostViews, fmt.Sprintf("%d %s/%s %v", scope.Turn, target.Repo, target.Path, sideBySide))
+	if sideBySide {
+		return domain.HostCommand{}, fmt.Errorf("pager less: %w", domain.ErrNoSideBySide)
+	}
+	return domain.HostCommand{Argv: []string{"git", "diff"}, Dir: "/snapshots/api.git"}, nil
+}
+
+func (chat *fakeChat) SendReview(_ context.Context, comments []domain.ReviewComment, text string) error {
+	chat.reviews = append(chat.reviews, comments)
+	return nil
+}
+
+// renderedOf lays files out like the diff renderer, with coloured rows.
+func renderedOf(snapshot string, files ...domain.FileDiff) domain.RenderedDiff {
+	rendered := domain.RenderedDiff{Files: files, Coloring: domain.DiffColoredByFilter, Snapshot: snapshot}
+	add := func(kind domain.DiffRowKind, file, hunk, line int, plain, color string) {
+		rendered.Rows = append(rendered.Rows, domain.DiffRow{Kind: kind, File: file, Hunk: hunk, Line: line, Plain: plain, Colored: "\x1b[" + color + "m" + plain + "\x1b[0m"})
+	}
+	for fileIndex, file := range files {
+		add(domain.RowFileHeader, fileIndex, -1, -1, "diff --git a/"+file.Path()+" b/"+file.Path(), "1")
+		if file.Binary {
+			add(domain.RowFileHeader, fileIndex, -1, -1, "Binary files differ", "1")
+		}
+		for hunkIndex, hunk := range file.Hunks {
+			add(domain.RowHunkHeader, fileIndex, hunkIndex, -1, fmt.Sprintf("@@ -%d,%d +%d,%d @@", hunk.OldStart, hunk.OldLines, hunk.NewStart, hunk.NewLines), "36")
+			for lineIndex, line := range hunk.Lines {
+				marker, color := " ", "0"
+				switch line.Kind {
+				case domain.LineAdded:
+					marker, color = "+", "32"
+				case domain.LineRemoved:
+					marker, color = "-", "31"
+				}
+				add(domain.RowLine, fileIndex, hunkIndex, lineIndex, marker+line.Text, color)
+			}
+		}
+	}
+	return rendered
+}
+
+func contextLine(oldNo, newNo int, text string) domain.DiffLine {
+	return domain.DiffLine{Kind: domain.LineContext, OldNo: oldNo, NewNo: newNo, Text: text}
+}
+
+func addedLine(newNo int, text string) domain.DiffLine {
+	return domain.DiffLine{Kind: domain.LineAdded, NewNo: newNo, Text: text}
+}
+
+func removedLine(oldNo int, text string) domain.DiffLine {
+	return domain.DiffLine{Kind: domain.LineRemoved, OldNo: oldNo, Text: text}
+}
+
+var (
+	xGo = domain.FileDiff{Repo: "api", OldPath: "x.go", NewPath: "x.go", Hunks: []domain.Hunk{
+		{OldStart: 1, OldLines: 3, NewStart: 1, NewLines: 4, Lines: []domain.DiffLine{
+			contextLine(1, 1, "package x"), removedLine(2, "old"), addedLine(2, "new"), addedLine(3, "more"), contextLine(3, 4, "end"),
+		}},
+		{OldStart: 10, OldLines: 1, NewStart: 11, NewLines: 2, Lines: []domain.DiffLine{contextLine(10, 11, "a"), addedLine(12, "b")}},
+	}}
+	yGo   = domain.FileDiff{Repo: "api", NewPath: "y.go", Status: domain.FileAdded, Hunks: []domain.Hunk{{NewStart: 1, NewLines: 1, Lines: []domain.DiffLine{addedLine(1, "hello")}}}}
+	logo  = domain.FileDiff{Repo: "api", OldPath: "logo.png", NewPath: "logo.png", Binary: true}
+	zTs   = domain.FileDiff{Repo: "web", OldPath: "z.ts", NewPath: "z.ts", Hunks: []domain.Hunk{{OldStart: 5, OldLines: 1, NewStart: 5, Lines: []domain.DiffLine{removedLine(5, "gone")}}}}
+	turn1 = domain.Turn{Index: 1, Before: domain.SnapshotSet{"api": "b1"}, After: domain.SnapshotSet{"api": "a1"}}
+	turn2 = domain.Turn{Index: 2, Before: domain.SnapshotSet{"api": "a1", "web": "w1"}, After: domain.SnapshotSet{"api": "a2", "web": "w2"}}
+)
+
+func changesChat() *fakeChat {
+	return &fakeChat{
+		turns: []domain.Turn{turn1, turn2},
+		diffs: map[int][]domain.RenderedDiff{
+			0: {renderedOf("now", xGo, yGo), renderedOf("nowweb", zTs)},
+			1: {renderedOf("a1", yGo)},
+			2: {renderedOf("a2", xGo, yGo, logo), renderedOf("w2", zTs)},
+		},
+	}
+}
+
+// runCmd runs cmd and feeds every message it yields back into the model.
+func runCmd(t *testing.T, chatModel model, cmd tea.Cmd) model {
+	t.Helper()
+	pending := []tea.Cmd{cmd}
+	for len(pending) > 0 {
+		next := pending[0]
+		pending = pending[1:]
+		if next == nil {
+			continue
+		}
+		switch msg := next().(type) {
+		case tea.BatchMsg:
+			pending = append(pending, msg...)
+		case diffLoadedMsg, hostViewMsg:
+			updated, followUp := chatModel.Update(msg)
+			chatModel = updated.(model)
+			if _, isHostView := msg.(hostViewMsg); !isHostView {
+				pending = append(pending, followUp)
+			} else if followUp != nil {
+				chatModel.notice += " [exec]"
+			}
+		}
+	}
+	return chatModel
+}
+
+func pressAndRun(t *testing.T, chatModel model, keys ...tea.KeyPressMsg) model {
+	t.Helper()
+	for _, key := range keys {
+		var cmd tea.Cmd
+		chatModel, cmd = press(t, chatModel, key)
+		chatModel = runCmd(t, chatModel, cmd)
+	}
+	return chatModel
+}
+
+func assertFits(t *testing.T, chatModel model, width int) {
+	t.Helper()
+	for _, line := range strings.Split(chatModel.View().Content, "\n") {
+		if lineWidth := lipgloss.Width(line); lineWidth > width {
+			t.Errorf("line %d wide: %q", lineWidth, stripANSI(line))
+		}
+	}
+}
+
+func TestChangesTabListsFilesAndDiff(t *testing.T) {
+	chat := changesChat()
+	chat.diffs[2][0].Fallback = "diff filter \"delta\" turned 9 lines into 8"
+	chatModel := resized(newTestModel(chat), 160, 40)
+	chatModel, cmd := press(t, chatModel, ctrlD)
+	if !strings.Contains(plainView(chatModel), "loading…") {
+		t.Errorf("no loading state:\n%s", plainView(chatModel))
+	}
+	chatModel = runCmd(t, chatModel, cmd)
+	if len(chat.diffRequests) != 1 || chat.diffRequests[0] != 2 {
+		t.Fatalf("requests %v", chat.diffRequests)
+	}
+	view := plainView(chatModel)
+	if bar := lineWith(t, view, "[Changes]"); !strings.Contains(bar, "turn 2 of 2") {
+		t.Errorf("tab bar %q", bar)
+	}
+	assertContains(t, view, "api", "3 files +4 −1", "  M x.go", "+3 −1", "  A y.go", "logo.png", "binary", "web", "1 file +0 −1", "  M z.ts")
+	assertContains(t, view, "@@ -1,3 +1,4 @@", "-old", "+new", "@@ -10,1 +11,2 @@", "+b")
+	if strings.Count(view, "turned 9 lines into 8") != 1 {
+		t.Errorf("fallback not shown once:\n%s", view)
+	}
+	if strings.Contains(view, "diff --git") {
+		t.Error("file header shown for a file with hunks")
+	}
+	if !strings.Contains(chatModel.View().Content, "\x1b[32m+new") {
+		t.Error("diff rows are not the coloured ones")
+	}
+	assertFits(t, chatModel, 160)
+	if status := lineWith(t, view, "j/k file"); !strings.Contains(status, "t turn/branch") {
+		t.Errorf("status %q", status)
+	}
+
+	chatModel = pressAndRun(t, chatModel, letter('j'), letter('j'))
+	view = plainView(chatModel)
+	assertContains(t, view, "diff --git a/logo.png", "Binary files differ")
+	chatModel = pressAndRun(t, chatModel, letter('j'))
+	assertContains(t, plainView(chatModel), "-gone")
+	if strings.Contains(plainView(chatModel), "turned 9 lines") {
+		t.Error("the other repo's fallback shown")
+	}
+
+	narrow := resized(chatModel, 110, 30)
+	assertFits(t, narrow, 110)
+	assertContains(t, plainView(narrow), "[Changes]", "-gone")
+}
+
+func TestChangesScopeKeys(t *testing.T) {
+	chat := changesChat()
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD)
+	chatModel = pressAndRun(t, chatModel, letter('t'))
+	if bar := lineWith(t, plainView(chatModel), "[Changes]"); !strings.Contains(bar, "branch") {
+		t.Errorf("tab bar %q", bar)
+	}
+	assertContains(t, plainView(chatModel), "  M x.go", "  M z.ts", "2 files +4 −1")
+	chatModel = pressAndRun(t, chatModel, letter('t'))
+	chatModel = pressAndRun(t, chatModel, letter('['))
+	if bar := lineWith(t, plainView(chatModel), "[Changes]"); !strings.Contains(bar, "turn 1 of 2") {
+		t.Errorf("tab bar %q", bar)
+	}
+	if view := plainView(chatModel); !strings.Contains(view, "  A y.go") || strings.Contains(view, "x.go") {
+		t.Errorf("turn 1:\n%s", view)
+	}
+	chatModel = pressAndRun(t, chatModel, letter('['), letter(']'), letter(']'))
+	if !chatModel.diffPane.scope.latest || chatModel.shownTurn() != 2 {
+		t.Errorf("scope %+v", chatModel.diffPane.scope)
+	}
+	if want := []int{2, 0, 1}; fmt.Sprint(chat.diffRequests) != fmt.Sprint(want) {
+		t.Errorf("requests %v, want %v: turn diffs are cached", chat.diffRequests, want)
+	}
+	chatModel = pressAndRun(t, chatModel, letter('r'))
+	if last := chat.diffRequests[len(chat.diffRequests)-1]; len(chat.diffRequests) != 4 || last != 2 {
+		t.Errorf("r did not reload: %v", chat.diffRequests)
+	}
+}
+
+func TestChangesEmptyStates(t *testing.T) {
+	chat := &fakeChat{}
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD)
+	assertContains(t, plainView(chatModel), "No turns yet. t shows the branch.", "no turns")
+	chatModel = pressAndRun(t, chatModel, letter('t'))
+	assertContains(t, plainView(chatModel), "No changes on the branch.")
+
+	chat.turns = []domain.Turn{{Index: 1, Before: domain.SnapshotSet{"api": "b"}, After: domain.SnapshotSet{"api": "a"}}, {Index: 2}}
+	chatModel = pressAndRun(t, chatModel, letter('t'))
+	assertContains(t, plainView(chatModel), "Turn 2 has no snapshots: its changes are unknown.")
+	chatModel = pressAndRun(t, chatModel, letter('['))
+	assertContains(t, plainView(chatModel), "Turn 1 changed no files.")
+	if fmt.Sprint(chat.diffRequests) != "[0 1]" {
+		t.Errorf("requests %v", chat.diffRequests)
+	}
+
+	chat.diffErrors = map[int]error{0: errors.New("snapshot of api: disk full")}
+	chatModel = pressAndRun(t, chatModel, letter('t'), letter('r'))
+	assertContains(t, plainView(chatModel), "diff: snapshot of api: disk full")
+}
+
+func TestTurnRecordedRefreshesTheTab(t *testing.T) {
+	chat := changesChat()
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD)
+	turn3 := domain.Turn{Index: 3, Before: domain.SnapshotSet{"api": "a2"}, After: domain.SnapshotSet{"api": "a3"}}
+	chat.turns = append(chat.turns, turn3)
+	chat.diffs[3] = []domain.RenderedDiff{renderedOf("a3", zTs)}
+	updated, cmd := chatModel.Update(updateMsg{update: domain.EntryAdded{Entry: domain.TurnRecorded{Turn: turn3}}})
+	chatModel = runCmd(t, updated.(model), cmd)
+	if bar := lineWith(t, plainView(chatModel), "[Changes]"); !strings.Contains(bar, "turn 3 of 3") {
+		t.Errorf("tab bar %q", bar)
+	}
+	answer := domain.Turn{Index: 4, Before: domain.SnapshotSet{"api": "a3"}, After: domain.SnapshotSet{"api": "a3"}, Stats: &domain.TurnStats{}}
+	chat.turns = append(chat.turns, answer)
+	updated, cmd = chatModel.Update(updateMsg{update: domain.EntryAdded{Entry: domain.TurnRecorded{Turn: answer}}})
+	chatModel = runCmd(t, updated.(model), cmd)
+	if bar := lineWith(t, plainView(chatModel), "[Changes]"); !strings.Contains(bar, "turn 3 of 4") {
+		t.Errorf("a turn without changes moved the tab: %q", bar)
+	}
+	chatModel = pressAndRun(t, chatModel, letter('t'))
+	turn5 := domain.Turn{Index: 5, Before: domain.SnapshotSet{"api": "a3"}, After: domain.SnapshotSet{"api": "a5"}}
+	chat.turns = append(chat.turns, turn5)
+	updated, cmd = chatModel.Update(updateMsg{update: domain.EntryAdded{Entry: domain.TurnRecorded{Turn: turn5}}})
+	runCmd(t, updated.(model), cmd)
+	if fmt.Sprint(chat.diffRequests) != "[2 3 0 0]" {
+		t.Errorf("requests %v: the branch is not reloaded", chat.diffRequests)
+	}
+}
+
+func TestCommentOnSelectedLines(t *testing.T) {
+	chat := changesChat()
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD, enterKey)
+	if !chatModel.diffPane.linesFocused || chatModel.shownRows()[chatModel.diffPane.cursor].Plain != "-old" {
+		t.Fatalf("cursor not on the first change: %+v", chatModel.diffPane)
+	}
+	chatModel = pressAndRun(t, chatModel, letter('v'), letter('j'), letter('j'))
+	assertContains(t, lineWith(t, plainView(chatModel), "j/k extend"), "c comment")
+	chatModel = pressAndRun(t, chatModel, letter('t'))
+	if chatModel.diffPane.scope.branch || chatModel.notice == "" {
+		t.Error("scope changed under a selection")
+	}
+	turn3 := domain.Turn{Index: 3, Before: domain.SnapshotSet{"api": "a2"}, After: domain.SnapshotSet{"api": "a3"}}
+	chat.turns = append(chat.turns, turn3)
+	chatModel = apply(chatModel, domain.EntryAdded{Entry: domain.TurnRecorded{Turn: turn3}})
+	if chatModel.shownTurn() != 2 || !chatModel.diffPane.review.selecting {
+		t.Errorf("a recorded turn moved the selection's diff: turn %d", chatModel.shownTurn())
+	}
+	chatModel = pressAndRun(t, chatModel, letter('c'))
+	view := plainView(chatModel)
+	assertContains(t, view, "comment on api/x.go:2-3", "enter send")
+	chatModel = typeText(t, chatModel, "explain these lines")
+	if chatModel.input.Value() != "" {
+		t.Error("the comment went to the chat input")
+	}
+	chatModel = pressAndRun(t, chatModel, enterKey)
+	if len(chat.reviews) != 1 || len(chat.reviews[0]) != 1 {
+		t.Fatalf("reviews %+v", chat.reviews)
+	}
+	comment := chat.reviews[0][0]
+	wantExcerpt := []domain.DiffLine{removedLine(2, "old"), addedLine(2, "new"), addedLine(3, "more")}
+	if comment.Repo != "api" || comment.Path != "x.go" || comment.Turn != 2 || comment.Snapshot != "a2" ||
+		comment.Body != "explain these lines" || fmt.Sprint(comment.Excerpt) != fmt.Sprint(wantExcerpt) {
+		t.Errorf("comment %+v", comment)
+	}
+	if chatModel.diffPane.review.active() || chatModel.notice != "comment sent" {
+		t.Errorf("review %+v, notice %q", chatModel.diffPane.review, chatModel.notice)
+	}
+	if marked := lineWith(t, plainView(chatModel), "+more"); !strings.Contains(marked, "●+more") {
+		t.Errorf("no marker: %q", marked)
+	}
+	if unmarked := lineWith(t, plainView(chatModel), " end"); strings.Contains(unmarked, "●") {
+		t.Errorf("marker on an uncommented line: %q", unmarked)
+	}
+
+	comment.ID = "c3-1"
+	chatModel = apply(chatModel, domain.EntryAdded{Entry: domain.UserComments{Comments: []domain.ReviewComment{comment}}})
+	assertContains(t, plainView(chatModel), "api/x.go:2-3 (turn 2)", "explain these lines")
+}
+
+func TestCommentEdgeCases(t *testing.T) {
+	chat := changesChat()
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD, enterKey)
+	chatModel = pressAndRun(t, chatModel, letter('G'), letter('k'), letter('k'))
+	if row := chatModel.shownRows()[chatModel.diffPane.cursor]; row.Kind != domain.RowHunkHeader {
+		t.Fatalf("cursor on %+v", row)
+	}
+	chatModel = pressAndRun(t, chatModel, letter('c'))
+	assertContains(t, plainView(chatModel), "comment on api/x.go:11-12")
+	chatModel = pressAndRun(t, chatModel, escKey)
+	if chatModel.diffPane.review.composing || !chatModel.diffPane.review.selecting {
+		t.Errorf("esc in the editor: %+v", chatModel.diffPane.review)
+	}
+	chatModel = pressAndRun(t, chatModel, escKey)
+	if chatModel.diffPane.review.active() || !chatModel.diffPane.linesFocused {
+		t.Errorf("esc on the selection: %+v", chatModel.diffPane)
+	}
+	chatModel = pressAndRun(t, chatModel, escKey)
+	if chatModel.diffPane.linesFocused || !chatModel.pane.open {
+		t.Error("esc does not return to the file list")
+	}
+
+	chatModel = pressAndRun(t, chatModel, letter('j'), letter('j'), enterKey, letter('c'))
+	if chatModel.diffPane.review.composing || !strings.Contains(chatModel.notice, "nothing to comment on") {
+		t.Errorf("binary file: review %+v, notice %q", chatModel.diffPane.review, chatModel.notice)
+	}
+	if len(chat.reviews) != 0 {
+		t.Errorf("sent %+v", chat.reviews)
+	}
+}
+
+func TestCommentedLinesFromHistoryAreMarked(t *testing.T) {
+	chat := changesChat()
+	chat.history = []domain.ChatEntry{domain.UserComments{Comments: []domain.ReviewComment{{Repo: "api", Path: "y.go", Excerpt: []domain.DiffLine{addedLine(1, "hello")}}}}}
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD, letter('j'))
+	assertContains(t, plainView(chatModel), "●+hello")
+}
+
+func TestHostView(t *testing.T) {
+	chat := changesChat()
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD, letter('D'))
+	if fmt.Sprint(chat.hostViews) != "[2 api/x.go false]" || !strings.Contains(chatModel.notice, "[exec]") {
+		t.Errorf("host views %v, notice %q", chat.hostViews, chatModel.notice)
+	}
+	chatModel = pressAndRun(t, chatModel, letter('S'))
+	if chatModel.notice != "no side-by-side view: the diff pager is not delta" {
+		t.Errorf("notice %q", chatModel.notice)
+	}
+	updated, _ := chatModel.Update(hostViewDoneMsg{err: errors.New("exit status 2")})
+	if notice := updated.(model).notice; notice != "host view: exit status 2" {
+		t.Errorf("notice %q", notice)
+	}
+}
+
+func TestLineSpan(t *testing.T) {
+	rows := fileRows(renderedOf("s", xGo), 0)
+	for _, test := range []struct {
+		from, to        int
+		wantFirst, want int
+		found           bool
+	}{
+		{2, 2, 1, 1, true},
+		{0, 0, 0, 4, true},
+		{0, 2, 0, 1, true},
+		{5, 7, 4, 5, true},
+		{6, 6, 5, 6, true},
+	} {
+		first, last, found := lineSpan(rows, xGo, test.from, test.to)
+		if first != test.wantFirst || last != test.want || found != test.found {
+			t.Errorf("rows %d-%d: %d-%d %v, want %d-%d %v", test.from, test.to, first, last, found, test.wantFirst, test.want, test.found)
+		}
+	}
+}

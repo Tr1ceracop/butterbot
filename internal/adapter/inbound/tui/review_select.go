@@ -1,0 +1,218 @@
+package tui
+
+import (
+	"strings"
+
+	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textarea"
+	tea "charm.land/bubbletea/v2"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
+)
+
+// commentEditorHeight is the editor's title line and its text area.
+const commentEditorHeight = inputHeight + 1
+
+// reviewState is a line selection in the Changes tab and the comment on it.
+type reviewState struct {
+	selecting bool
+	anchor    int
+	composing bool
+	pending   pendingComment
+}
+
+// pendingComment fixes what the open editor comments on, so a reload of
+// the diff underneath cannot move it.
+type pendingComment struct {
+	file     domain.FileDiff
+	turn     int
+	snapshot string
+	from, to int
+}
+
+// lineMark identifies a commented diff line across reloads and scopes.
+type lineMark struct {
+	repo    string
+	path    string
+	removed bool
+	number  int
+	text    string
+}
+
+func markOf(repo, path string, line domain.DiffLine) lineMark {
+	if line.Kind == domain.LineRemoved {
+		return lineMark{repo: repo, path: path, removed: true, number: line.OldNo, text: line.Text}
+	}
+	return lineMark{repo: repo, path: path, number: line.NewNo, text: line.Text}
+}
+
+func (review reviewState) active() bool {
+	return review.selecting || review.composing
+}
+
+// rangeOf is the selected rows, or the cursor's row without a selection.
+func (review reviewState) rangeOf(cursor int) (int, int) {
+	if !review.selecting {
+		return cursor, cursor
+	}
+	return min(review.anchor, cursor), max(review.anchor, cursor)
+}
+
+func newCommentInput() textarea.Model {
+	input := textarea.New()
+	input.Placeholder = "Comment on the selected lines…"
+	input.ShowLineNumbers = false
+	input.Prompt = "› "
+	input.CharLimit = 0
+	input.SetHeight(inputHeight)
+	input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
+	return input
+}
+
+func (chatModel *model) markComments(comments []domain.ReviewComment) {
+	for _, comment := range comments {
+		for _, line := range comment.Excerpt {
+			chatModel.commented[markOf(comment.Repo, comment.Path, line)] = true
+		}
+	}
+}
+
+func (chatModel *model) toggleSelection() {
+	state := &chatModel.diffPane
+	if state.review.selecting {
+		chatModel.endSelection()
+		return
+	}
+	if len(chatModel.shownRows()) == 0 {
+		return
+	}
+	state.linesFocused = true
+	state.review.selecting, state.review.anchor = true, state.cursor
+}
+
+// endSelection drops selection and comment, and catches up on a branch
+// reload it held back.
+func (chatModel *model) endSelection() {
+	chatModel.diffPane.review = reviewState{}
+	chatModel.commentInput.Reset()
+	chatModel.commentInput.Blur()
+	if chatModel.diffPane.branchStale {
+		chatModel.advanceBranch()
+	}
+}
+
+// lineSpan maps rows from..to to the file's lines as FileDiff.Lines counts
+// them. Hunk headers count only when nothing else is selected: then they
+// stand for their whole hunks.
+func lineSpan(rows []domain.DiffRow, file domain.FileDiff, from, to int) (int, int, bool) {
+	hunkStarts := make([]int, len(file.Hunks))
+	lineCount := 0
+	for index, hunk := range file.Hunks {
+		hunkStarts[index] = lineCount
+		lineCount += len(hunk.Lines)
+	}
+	first, last := -1, -1
+	include := func(start, end int) {
+		if first < 0 || start < first {
+			first = start
+		}
+		last = max(last, end)
+	}
+	for _, row := range rows[from : to+1] {
+		if row.Kind == domain.RowLine || row.Kind == domain.RowNoNewline {
+			flat := hunkStarts[row.Hunk] + row.Line
+			include(flat, flat)
+		}
+	}
+	if first >= 0 {
+		return first, last, true
+	}
+	for _, row := range rows[from : to+1] {
+		if row.Kind == domain.RowHunkHeader && len(file.Hunks[row.Hunk].Lines) > 0 {
+			start := hunkStarts[row.Hunk]
+			include(start, start+len(file.Hunks[row.Hunk].Lines)-1)
+		}
+	}
+	return first, last, first >= 0
+}
+
+// startComment opens the editor on the selection, or on the cursor's row.
+func (chatModel *model) startComment() tea.Cmd {
+	if chatModel.stopped {
+		chatModel.notice = "the agent stopped: comments cannot be sent"
+		return nil
+	}
+	diff, fileIndex, known := chatModel.selectedFile()
+	if !known {
+		return nil
+	}
+	state := &chatModel.diffPane
+	rows := fileRows(diff, fileIndex)
+	if len(rows) == 0 {
+		return nil
+	}
+	from, to := state.review.rangeOf(state.cursor)
+	file := diff.Files[fileIndex]
+	first, last, found := lineSpan(rows, file, from, to)
+	if !found {
+		chatModel.notice = "nothing to comment on: select diff lines"
+		return nil
+	}
+	if !state.review.selecting {
+		state.review.selecting, state.review.anchor = true, state.cursor
+	}
+	state.linesFocused = true
+	state.review.composing = true
+	state.review.pending = pendingComment{file: file, turn: chatModel.shownTurn(), snapshot: diff.Snapshot, from: first, to: last}
+	chatModel.commentInput.Reset()
+	return chatModel.commentInput.Focus()
+}
+
+func (chatModel *model) handleCommentKey(msg tea.KeyPressMsg) tea.Cmd {
+	review := &chatModel.diffPane.review
+	switch msg.String() {
+	case "esc":
+		review.composing = false
+		chatModel.commentInput.Blur()
+		return nil
+	case "enter":
+		body := strings.TrimSpace(chatModel.commentInput.Value())
+		if body != "" {
+			chatModel.sendComment(body)
+		}
+		return nil
+	}
+	var cmd tea.Cmd
+	chatModel.commentInput, cmd = chatModel.commentInput.Update(msg)
+	return cmd
+}
+
+func (chatModel *model) sendComment(body string) {
+	pending := chatModel.diffPane.review.pending
+	comment, err := domain.NewReviewComment(pending.file, pending.turn, pending.snapshot, pending.from, pending.to, body)
+	if err == nil {
+		err = chatModel.chat.SendReview(chatModel.ctx, []domain.ReviewComment{comment}, "")
+	}
+	if err != nil {
+		chatModel.notice = "comment: " + err.Error()
+		return
+	}
+	chatModel.markComments([]domain.ReviewComment{comment})
+	chatModel.endSelection()
+	chatModel.notice = "comment sent"
+}
+
+func (chatModel model) commentEditorLines(width int) []string {
+	pending := chatModel.diffPane.review.pending
+	location := pending.file.Repo + "/" + pending.file.Path()
+	if comment, err := domain.NewReviewComment(pending.file, pending.turn, pending.snapshot, pending.from, pending.to, ""); err == nil {
+		newLines, removedLines := comment.LineRanges()
+		if newLines != "" {
+			location += ":" + newLines
+		} else if removedLines != "" {
+			location += ":-" + removedLines
+		}
+	}
+	lines := []string{cardTitleStyle.Render(truncate("comment on "+location, width))}
+	return append(lines, strings.Split(chatModel.commentInput.View(), "\n")...)
+}
