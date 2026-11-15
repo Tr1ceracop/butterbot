@@ -28,7 +28,7 @@ type pointer struct {
 // pointerAt follows View's layout: the header, the command line while one
 // is typed, the body and the status bar.
 func (chatModel model) pointerAt(column, row int) pointer {
-	bodyRow := row - 1 - chatModel.commandLineHeight()
+	bodyRow := row - headerHeight - chatModel.commandLineHeight()
 	if bodyRow < 0 || bodyRow >= chatModel.bodyHeight() {
 		return pointer{}
 	}

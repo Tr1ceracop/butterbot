@@ -22,6 +22,8 @@ const (
 	inputHeight = 3
 	// chatMargin is the blank space left and right of the chat's content.
 	chatMargin = 2
+	// headerMargin sets the header frame a little wider than the chat's.
+	headerMargin = chatMargin / 2
 	// inputFrame is what the input box adds around the textarea: border and
 	// padding across, border plus the blank line above it down.
 	inputFrameWidth  = 4
@@ -31,17 +33,13 @@ const (
 )
 
 var (
-	statusStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	statusBusyStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
-	// The top bar, header and agent tabs, sits on a band of its own; every
-	// part of it sets the band's background, as a style's reset ends it.
-	barStyle        = lipgloss.NewStyle().Background(lipgloss.Color("8"))
-	barTextStyle    = barStyle.Foreground(lipgloss.Color("15"))
-	barDimStyle     = barStyle.Foreground(lipgloss.Color("7"))
-	barBusyStyle    = barStyle.Foreground(lipgloss.Color("6"))
-	promptStyle     = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3")).Padding(0, 1)
-	inputBoxStyle   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
-	chatMarginStyle = lipgloss.NewStyle().Padding(0, chatMargin)
+	statusStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
+	statusBusyStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
+	headerStyle       = lipgloss.NewStyle().Bold(true)
+	promptStyle       = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3")).Padding(0, 1)
+	inputBoxStyle     = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
+	chatMarginStyle   = lipgloss.NewStyle().Padding(0, chatMargin)
+	headerMarginStyle = lipgloss.NewStyle().Padding(0, headerMargin)
 )
 
 // updateMsg carries a chat update into the program; chatClosedMsg follows
@@ -578,13 +576,19 @@ func (chatModel model) headerView() string {
 		spinnerFrame = ansiStrip(chatModel.spinner.View()) + " "
 	}
 	state := chatModel.state()
-	rightText := barDimStyle.Render(turn) + barBusyStyle.Render(spinnerFrame) + barDimStyle.Render(state)
+	rightText := statusStyle.Render(turn) + toolStyle.Render(spinnerFrame) + statusStyle.Render(state)
 	rightWidth := lipgloss.Width(turn + spinnerFrame + state)
-	room := chatModel.width - 2*chatMargin
+	frameWidth := max(chatModel.width-2*headerMargin, inputFrameWidth+1)
+	room := frameWidth - inputFrameWidth
 	left = truncate(left, max(room-rightWidth-1, 10))
 	gap := max(room-lipgloss.Width(left)-rightWidth, 1)
-	margin := barStyle.Render(strings.Repeat(" ", chatMargin))
-	return margin + barTextStyle.Bold(true).Render(left) + barStyle.Render(strings.Repeat(" ", gap)) + rightText + margin
+	line := headerStyle.Render(left) + strings.Repeat(" ", gap) + rightText
+	return headerMarginStyle.Render(inputBoxStyle.Width(frameWidth).Render(line))
+}
+
+// chatFrameWidth is a frame's width across the window, inside the margins.
+func (chatModel model) chatFrameWidth() int {
+	return max(chatModel.width-2*chatMargin, inputFrameWidth+1)
 }
 
 func (chatModel model) state() string {

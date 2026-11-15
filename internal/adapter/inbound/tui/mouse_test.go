@@ -107,7 +107,7 @@ func TestClickingATurnOpensItsChanges(t *testing.T) {
 // scrolledModel has more groups than fit, numbered by their Bash commands.
 func scrolledModel(t *testing.T, width int) model {
 	t.Helper()
-	chatModel := resized(newTestModel(&fakeChat{}), width, 16)
+	chatModel := resized(newTestModel(&fakeChat{}), width, 18)
 	for index := range 12 {
 		id := fmt.Sprintf("c%d", index)
 		chatModel = apply(chatModel,

@@ -182,7 +182,7 @@ func (chatModel *model) quit() tea.Cmd {
 // commandLineView is the command line, framed like the input, below the
 // header and inside the chat's margins.
 func (chatModel model) commandLineView() string {
-	frameWidth := max(chatModel.width-2*chatMargin, inputFrameWidth+1)
+	frameWidth := chatModel.chatFrameWidth()
 	room := frameWidth - inputFrameWidth
 	prompt := colonStyle.Render(":") + " "
 	text := chatModel.command.text

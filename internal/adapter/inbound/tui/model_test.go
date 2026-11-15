@@ -550,7 +550,7 @@ func TestResumedOpenCallsAreStopped(t *testing.T) {
 	if line := lineWith(t, view, "Ran 1 command"); !strings.Contains(line, "⚙") || !strings.Contains(line, "■") {
 		t.Errorf("line %q", line)
 	}
-	header := strings.TrimSpace(strings.SplitN(view, "\n", 2)[0])
+	header := headerText(view)
 	if !strings.HasPrefix(header, "work · main") || !strings.HasSuffix(header, "turn 4 · idle") || strings.Contains(header, "haiku") {
 		t.Errorf("header %q", header)
 	}
@@ -562,13 +562,13 @@ func TestHeaderStates(t *testing.T) {
 		domain.TurnStarted{Index: 2},
 		domain.ThinkingStreamed{Text: "hm"},
 	)
-	header := strings.TrimSpace(strings.SplitN(plainView(chatModel), "\n", 2)[0])
+	header := headerText(plainView(chatModel))
 	if !strings.Contains(header, "work · main · haiku-5-5") || !strings.Contains(header, "turn 2 · ") || !strings.HasSuffix(header, "thinking") {
 		t.Errorf("header %q", header)
 	}
 	chatModel = apply(chatModel, domain.PermissionAsked{Request: domain.PermissionRequested{RequestID: "p", Tool: "Bash"}})
 	view := plainView(chatModel)
-	if header := strings.TrimSpace(strings.SplitN(view, "\n", 2)[0]); !strings.HasSuffix(header, "waiting for permission") {
+	if header := headerText(view); !strings.HasSuffix(header, "waiting for permission") {
 		t.Errorf("header %q", header)
 	}
 	if status := lineWith(t, view, "y allow · n deny · ctrl+c interrupt"); strings.Contains(status, "enter send") {

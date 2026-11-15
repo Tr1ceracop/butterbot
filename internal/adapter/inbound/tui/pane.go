@@ -59,9 +59,12 @@ func (chatModel model) paneWidth() int {
 	return chatModel.width
 }
 
+// headerHeight is the framed header: its line and the frame's borders.
+const headerHeight = 3
+
 // bodyHeight leaves out the header, the command line and the status bar.
 func (chatModel model) bodyHeight() int {
-	return max(chatModel.height-2-chatModel.commandLineHeight(), 1)
+	return max(chatModel.height-headerHeight-1-chatModel.commandLineHeight(), 1)
 }
 
 // paneHasKeys tells whether keys go to the pane: it has focus and is on screen.

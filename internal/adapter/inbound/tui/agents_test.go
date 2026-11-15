@@ -37,9 +37,17 @@ func subagentDone(id, report string) domain.ChatUpdate {
 	return domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: id, Subagent: &domain.SubagentRun{Status: "completed", Report: report}}}
 }
 
-// header is the screen's first line, trimmed.
+// header is the framed header's text, without frame and padding.
 func header(chatModel model) string {
-	return strings.TrimSpace(strings.SplitN(plainView(chatModel), "\n", 2)[0])
+	return headerText(plainView(chatModel))
+}
+
+func headerText(view string) string {
+	lines := strings.SplitN(view, "\n", 3)
+	if len(lines) < 2 {
+		return ""
+	}
+	return strings.TrimSpace(strings.Trim(strings.TrimSpace(lines[1]), "│"))
 }
 
 func TestAgentHandlesAreUniqueWords(t *testing.T) {
