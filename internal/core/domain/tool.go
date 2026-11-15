@@ -74,6 +74,9 @@ type SubagentCall struct {
 	Description string
 	Prompt      string
 	Background  bool
+	// OwnWorktree asks for a worktree of the subagent's own instead of the
+	// workspace.
+	OwnWorktree bool `json:",omitempty"`
 }
 
 type MCPCall struct {

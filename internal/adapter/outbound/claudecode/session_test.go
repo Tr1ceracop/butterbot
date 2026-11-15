@@ -107,7 +107,7 @@ func TestSessionRoundTrip(t *testing.T) {
 	process.exitErr = &port.ExitError{Code: 1}
 	sent := make(chan map[string]any, 8)
 	go process.exitOnStdinClose(sent)
-	session := startSession(process)
+	session := startSession(process, "")
 	ctx := context.Background()
 
 	if err := session.Send(ctx, "hello"); err != nil {
@@ -186,7 +186,7 @@ func TestSessionRoundTrip(t *testing.T) {
 
 func TestSessionReportsExit(t *testing.T) {
 	process := newFakeProcess()
-	session := startSession(process)
+	session := startSession(process, "")
 	process.stdoutWriter.Close()
 	process.stderrWriter.Close()
 
@@ -203,7 +203,7 @@ func TestSessionReportsExit(t *testing.T) {
 
 func TestSessionKillEndsTheAgentWithoutItsInputClosing(t *testing.T) {
 	process := newFakeProcess()
-	session := startSession(process)
+	session := startSession(process, "")
 
 	if err := session.Kill(); err != nil {
 		t.Fatal(err)

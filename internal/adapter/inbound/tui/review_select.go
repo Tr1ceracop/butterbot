@@ -222,6 +222,11 @@ func (chatModel *model) sendComment(body string) {
 		if agentID := chatModel.transcript.agentIDs[pending.agent]; agentID != "" {
 			subagent += fmt.Sprintf(" (agent ID %s)", agentID)
 		}
+		// The path in a comment is relative to the repo; the agent has to
+		// look for it in the worktree, not the workspace.
+		if worktree, known := chatModel.transcript.worktrees.Of(pending.agent); known {
+			subagent += fmt.Sprintf(" in its worktree %s (branch %s), not merged into the workspace", worktree.Path, worktree.Branch)
+		}
 		body = fmt.Sprintf("On the edit of your subagent %s: %s", subagent, body)
 	}
 	comment, err := domain.NewReviewComment(pending.file, pending.turn, pending.snapshot, pending.from, pending.to, body)

@@ -14,4 +14,7 @@ type WorkspaceSource interface {
 	// MergeBase returns where the repo's HEAD left its default branch:
 	// origin/HEAD, else main, else master; domain.ErrNoDefaultBranch when none exists.
 	MergeBase(ctx context.Context, repo domain.WorkspaceRepo) (string, error)
+	// WorktreeBase returns where a worktree of repo left the repo's HEAD;
+	// domain.ErrNoWorktree when worktree is no worktree of repo (any more).
+	WorktreeBase(ctx context.Context, repo, worktree domain.WorkspaceRepo) (string, error)
 }

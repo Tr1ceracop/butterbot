@@ -35,6 +35,7 @@ type session struct {
 	inbox         []command
 	turns         []domain.Turn
 	toolSnapshots *domain.ToolSnapshots
+	worktrees     *domain.SubagentWorktrees
 	// runningTurn mirrors current for callers outside the pump; its Index
 	// is 0 between turns.
 	runningTurn domain.Turn
@@ -134,6 +135,7 @@ func startSession(dependencies Dependencies, workspace domain.Workspace, agent p
 		done:          make(chan struct{}),
 		turns:         turns,
 		toolSnapshots: domain.NewToolSnapshots(history),
+		worktrees:     domain.NewSubagentWorktrees(history),
 		rendered:      map[domain.DiffRange]domain.RenderedDiff{},
 		permissions:   map[string]domain.PermissionRequested{},
 		toolStarts:    map[string]toolStart{},
@@ -381,7 +383,7 @@ func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent
 	case domain.TaskChanged:
 		session.changeTask(event.Task)
 	case domain.SubagentStarted:
-		session.log(domain.SubagentIdentified{ToolUseID: event.ToolUseID, AgentID: event.AgentID})
+		session.log(domain.SubagentIdentified{ToolUseID: event.ToolUseID, AgentID: event.AgentID, Worktree: event.Worktree})
 	case domain.SessionStarted:
 		session.bind(event.SessionID)
 		session.publish(domain.SessionBound{SessionID: event.SessionID, Model: event.Model})
@@ -795,6 +797,7 @@ func (session *session) bind(sessionID string) {
 func (session *session) log(entry domain.ChatEntry) {
 	session.mutex.Lock()
 	session.toolSnapshots.Add(entry)
+	session.worktrees.Add(entry)
 	session.mutex.Unlock()
 	if session.sessionID == "" {
 		session.pending = append(session.pending, entry)

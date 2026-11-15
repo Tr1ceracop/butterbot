@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
 
 func (chat *fakeChat) Workspace() domain.Workspace {
@@ -322,4 +324,58 @@ func TestAgentViewIsReadOnly(t *testing.T) {
 	if !strings.Contains(plainView(chatModel), "draft for main") {
 		t.Errorf("main view lost its draft:\n%s", plainView(chatModel))
 	}
+}
+
+var worktreeScope = port.DiffScope{Kind: port.ScopeWorktree, Agent: "w1"}
+
+// worktreeAgentModel runs a subagent in a worktree of its own.
+func worktreeAgentModel(t *testing.T, chat *fakeChat) model {
+	t.Helper()
+	chat.callDiffs = map[port.DiffScope][]domain.RenderedDiff{worktreeScope: {renderedOf("wt1", xGo)}}
+	worktree := &domain.AgentWorktree{Path: "/work/api/.claude/worktrees/agent-a9", Branch: "worktree-agent-a9"}
+	chatModel := apply(resized(newTestModel(chat), 160, 40),
+		domain.TurnStarted{Index: 1},
+		called("w1", "Agent", map[string]any{"subagent_type": "general-purpose", "description": "isolated fix", "prompt": "Fix.", "isolation": "worktree"}),
+		domain.EntryAdded{Entry: domain.SubagentIdentified{ToolUseID: "w1", AgentID: "a9", Worktree: worktree}},
+	)
+	chatModel, _ = press(t, chatModel, command("agent isolated-fix"))
+	return chatModel
+}
+
+func TestWorktreeAgentShowsItsWorktreesDiff(t *testing.T) {
+	chat := &fakeChat{}
+	chatModel := worktreeAgentModel(t, chat)
+	assertContains(t, plainView(chatModel), "own worktree · branch worktree-agent-a9")
+	chatModel = pressAndRun(t, chatModel, command("changes"))
+	assertContains(t, plainView(chatModel), "worktree · worktree-agent-a9 (live)", "M x.go", "+new")
+	if len(chat.callRequests) == 0 || chat.callRequests[len(chat.callRequests)-1] != worktreeScope {
+		t.Errorf("requests %+v", chat.callRequests)
+	}
+
+	chatModel = pressAndRun(t, chatModel, enterKey, letter('j'), letter('c'))
+	chatModel = typeText(t, chatModel, "why?")
+	pressAndRun(t, chatModel, enterKey)
+	if len(chat.reviews) != 1 {
+		t.Fatalf("reviews %+v", chat.reviews)
+	}
+	want := `On the edit of your subagent "general-purpose: isolated fix" (agent ID a9) in its worktree /work/api/.claude/worktrees/agent-a9 (branch worktree-agent-a9), not merged into the workspace: why?`
+	if body := chat.reviews[0][0].Body; body != want {
+		t.Errorf("body %q", body)
+	}
+}
+
+func TestWorktreeAgentWithoutChangesHadItsWorktreeRemoved(t *testing.T) {
+	chat := &fakeChat{}
+	chatModel := worktreeAgentModel(t, chat)
+	chatModel = apply(chatModel, subagentDone("w1", "nothing to do"))
+	assertContains(t, plainView(chatModel), "own worktree · removed, no changes")
+	chatModel = pressAndRun(t, chatModel, command("changes"))
+	assertContains(t, plainView(chatModel), "The subagent changed no files: its worktree was removed.")
+}
+
+func TestWorktreeAgentWhoseWorktreeIsGone(t *testing.T) {
+	chat := &fakeChat{callErrors: map[port.DiffScope]error{worktreeScope: fmt.Errorf("x: %w", domain.ErrNoWorktree)}}
+	chatModel := worktreeAgentModel(t, chat)
+	chatModel = pressAndRun(t, chatModel, command("changes"))
+	assertContains(t, plainView(chatModel), "The subagent's worktree is gone")
 }

@@ -95,6 +95,16 @@ type SubagentRun struct {
 	Report       string
 	ToolUseCount int
 	Duration     time.Duration
+	// Worktree is where a subagent in a worktree of its own left its
+	// changes; nil when the agent removed it for having none.
+	Worktree *AgentWorktree `json:",omitempty"`
+}
+
+// AgentWorktree is a worktree of a workspace repo that a subagent works in
+// instead of the workspace, on a branch of its own.
+type AgentWorktree struct {
+	Path   string
+	Branch string
 }
 
 type TurnStatus int
@@ -145,6 +155,8 @@ type TaskChanged struct {
 type SubagentStarted struct {
 	ToolUseID string
 	AgentID   string
+	// Worktree is set for a subagent working in a worktree of its own.
+	Worktree *AgentWorktree
 }
 
 // AgentWarning is a line the agent's process wrote to stderr.

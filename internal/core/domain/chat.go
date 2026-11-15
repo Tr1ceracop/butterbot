@@ -100,6 +100,7 @@ type TurnRecorded struct {
 type SubagentIdentified struct {
 	ToolUseID string
 	AgentID   string
+	Worktree  *AgentWorktree `json:",omitempty"`
 }
 
 // TaskUpdated logs a background task's new state.

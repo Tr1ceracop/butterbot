@@ -151,6 +151,10 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
   and in Changes its own changes from the snapshots of its calls, marked when
   they overlap with other agents' calls (sessions logged without call
   snapshots fall back to its edits, located in the file, and its commands).
+  A subagent in a worktree of its own (Claude Code's `isolation: "worktree"`)
+  shows its branch in the header, and in Changes the worktree from where it
+  left the repo, commits and uncommitted changes alike; the workspace's diffs
+  leave the worktree out. Comments on it name the worktree.
   A subagent's view is read-only: it has no input, since Claude Code's
   `-p` mode cannot message a subagent directly. Review comments go to the
   main agent; a comment on a subagent's edit names the subagent and its

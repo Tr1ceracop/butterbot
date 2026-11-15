@@ -65,11 +65,17 @@ type transcript struct {
 	// agentIDs holds the agent's own ID for each subagent, by the call that
 	// started it.
 	agentIDs map[string]string
+	// worktrees holds where subagents with a worktree of their own work.
+	worktrees *domain.SubagentWorktrees
 	// rootDir is cut from paths, which tools report absolute.
 	rootDir string
 }
 
 func (transcript *transcript) add(entry domain.ChatEntry) {
+	if transcript.worktrees == nil {
+		transcript.worktrees = domain.NewSubagentWorktrees(nil)
+	}
+	transcript.worktrees.Add(entry)
 	switch entry := entry.(type) {
 	case domain.UserText:
 		transcript.items = append(transcript.items, item{kind: userItem, text: entry.Text})

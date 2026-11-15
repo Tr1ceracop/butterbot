@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
@@ -94,4 +95,19 @@ func sameDir(left, right string) bool {
 	leftInfo, leftErr := os.Stat(left)
 	rightInfo, rightErr := os.Stat(right)
 	return leftErr == nil && rightErr == nil && os.SameFile(leftInfo, rightInfo)
+}
+
+func (source *WorkspaceSource) WorktreeBase(ctx context.Context, repo, worktree domain.WorkspaceRepo) (string, error) {
+	paths, err := worktreePaths(ctx, repo.Path)
+	if err != nil {
+		return "", err
+	}
+	if !slices.ContainsFunc(paths, func(path string) bool { return sameDir(path, worktree.Path) }) {
+		return "", fmt.Errorf("%s: %w", worktree.Path, domain.ErrNoWorktree)
+	}
+	worktreeHead, err := gitexec.Run(ctx, worktree.Path, "rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return "", err
+	}
+	return gitexec.Run(ctx, repo.Path, "merge-base", worktreeHead, "HEAD")
 }

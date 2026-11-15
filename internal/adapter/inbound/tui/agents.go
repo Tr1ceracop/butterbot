@@ -412,11 +412,32 @@ func agentReport(call *toolCall) string {
 }
 
 func (transcript *transcript) headerState(call *toolCall, spinnerFrame string) string {
-	state := fmt.Sprintf("%s|%s|%d|%d|%d", statusWord(call), agentRuntime(call).Round(time.Second), agentToolCount(call), len(agentReport(call)), transcript.turnOf(call))
+	state := fmt.Sprintf("%s|%s|%d|%d|%d|%s", statusWord(call), agentRuntime(call).Round(time.Second), agentToolCount(call), len(agentReport(call)), transcript.turnOf(call), transcript.worktreeFact(call))
 	if call.subagentRunning() {
 		state += "|" + spinnerFrame
 	}
 	return state
+}
+
+// worktreeRemoved tells that a subagent with a worktree of its own
+// finished without changes, so the agent removed the worktree.
+func worktreeRemoved(call *toolCall) bool {
+	run := call.finished
+	return call.subagentCall().OwnWorktree && run != nil && run.Subagent != nil && run.Subagent.Status == "completed" && run.Subagent.Worktree == nil
+}
+
+// worktreeFact tells where a subagent with a worktree of its own works.
+func (transcript *transcript) worktreeFact(call *toolCall) string {
+	if !call.subagentCall().OwnWorktree {
+		return ""
+	}
+	if worktreeRemoved(call) {
+		return "own worktree · removed, no changes"
+	}
+	if worktree, known := transcript.worktrees.Of(call.called.ID); known {
+		return "own worktree · branch " + worktree.Branch
+	}
+	return "own worktree"
 }
 
 func (transcript *transcript) renderAgentHeader(call *toolCall, width int, spinnerFrame string) string {
@@ -436,6 +457,9 @@ func (transcript *transcript) renderAgentHeader(call *toolCall, width int, spinn
 	}
 	facts = append(facts, fmt.Sprintf("ran in turn %d", transcript.turnOf(call)))
 	lines := []string{cardTitleStyle.Render(truncate(agentName(call), innerWidth)), dimStyle.Render(strings.Join(facts, dimStyle.Render(" · ")))}
+	if fact := transcript.worktreeFact(call); fact != "" {
+		lines = append(lines, toolStyle.Render(truncate(fact, innerWidth)))
+	}
 	if report := strings.TrimSpace(agentReport(call)); report != "" {
 		lines = append(lines, "", renderMarkdown(report, innerWidth))
 	}

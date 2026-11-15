@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
@@ -99,6 +101,8 @@ func (session *session) diffRanges(ctx context.Context, scope port.DiffScope, on
 		diffRanges, err = session.callRanges(ctx, scope.ToolUseID, onlyRepo)
 	case port.ScopeAgent:
 		diffRanges, err = session.agentRanges(ctx, scope.Agent, onlyRepo)
+	case port.ScopeWorktree:
+		diffRanges, err = session.worktreeRanges(ctx, scope.Agent)
 	default:
 		return nil, fmt.Errorf("unknown diff scope %d", scope.Kind)
 	}
@@ -185,6 +189,42 @@ func (session *session) agentRanges(ctx context.Context, agent, onlyRepo string)
 		diffRanges = append(diffRanges, domain.DiffRange{Repo: repo, From: base, To: combined})
 	}
 	return diffRanges, nil
+}
+
+// worktreeRanges run from where the subagent's worktree left its repo to
+// the worktree now: what merging it would bring, its commits included.
+func (session *session) worktreeRanges(ctx context.Context, agent string) ([]domain.DiffRange, error) {
+	session.mutex.Lock()
+	worktree, known := session.worktrees.Of(agent)
+	session.mutex.Unlock()
+	if !known {
+		return nil, fmt.Errorf("subagent %s: %w", agent, domain.ErrNoWorktree)
+	}
+	repo, found := session.repoHolding(worktree.Path)
+	if !found {
+		return nil, fmt.Errorf("%s is in none of the workspace's repos: %w", worktree.Path, domain.ErrNoWorktree)
+	}
+	checkout := domain.WorkspaceRepo{Name: repo.Name, Path: worktree.Path, Branch: worktree.Branch}
+	base, err := session.dependencies.Workspace.WorktreeBase(ctx, repo, checkout)
+	if err != nil {
+		return nil, err
+	}
+	now, err := session.dependencies.Snapshots.Peek(ctx, checkout)
+	if err != nil {
+		return nil, err
+	}
+	return []domain.DiffRange{{Repo: repo.Name, From: base, To: now}}, nil
+}
+
+// repoHolding is the workspace repo whose directory holds path.
+func (session *session) repoHolding(path string) (domain.WorkspaceRepo, bool) {
+	for _, repo := range session.workspace.Repos {
+		relative, err := filepath.Rel(repo.Path, path)
+		if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return repo, true
+		}
+	}
+	return domain.WorkspaceRepo{}, false
 }
 
 // peek looks at the worktrees now without keeping the snapshots.

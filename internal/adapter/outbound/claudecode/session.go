@@ -16,10 +16,11 @@ import (
 )
 
 type session struct {
-	process port.Process
-	events  chan domain.AgentEvent
-	done    chan struct{}
-	exitErr error
+	process       port.Process
+	workspaceRoot string
+	events        chan domain.AgentEvent
+	done          chan struct{}
+	exitErr       error
 
 	writeMutex sync.Mutex
 	closeOnce  sync.Once
@@ -32,8 +33,9 @@ type session struct {
 	requestCounter atomic.Int64
 }
 
-func startSession(process port.Process) *session {
+func startSession(process port.Process, workspaceRoot string) *session {
 	session := &session{
+		workspaceRoot: workspaceRoot,
 		process:       process,
 		events:        make(chan domain.AgentEvent),
 		done:          make(chan struct{}),
@@ -71,7 +73,7 @@ func (session *session) run() {
 // any fixed scanner buffer.
 func (session *session) readStdout() {
 	reader := bufio.NewReader(session.process.Stdout())
-	var decoder decoder
+	decoder := decoder{workspaceRoot: session.workspaceRoot}
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 1 {

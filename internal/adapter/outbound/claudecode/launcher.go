@@ -44,7 +44,7 @@ func (launcher *Launcher) Launch(ctx context.Context, workspaceRoot string, laun
 	if err != nil {
 		return nil, err
 	}
-	return startSession(process), nil
+	return startSession(process, workspaceRoot), nil
 }
 
 // launchFlags make claude speak stream-json both ways, so the session

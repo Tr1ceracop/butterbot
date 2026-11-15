@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -27,6 +28,14 @@ func (fakeWorkspace) Workspace(context.Context) (domain.Workspace, error) {
 
 func (fakeWorkspace) MergeBase(_ context.Context, repo domain.WorkspaceRepo) (string, error) {
 	return "base(" + repo.Path + ")", nil
+}
+
+// WorktreeBase knows the worktrees below .claude/worktrees only.
+func (fakeWorkspace) WorktreeBase(_ context.Context, repo, worktree domain.WorkspaceRepo) (string, error) {
+	if !strings.HasPrefix(worktree.Path, repo.Path+"/.claude/worktrees/") {
+		return "", domain.ErrNoWorktree
+	}
+	return "fork(" + worktree.Path + ")", nil
 }
 
 type fakeAgent struct {
@@ -1772,6 +1781,39 @@ func TestSubagentsAreIdentifiedInTheLog(t *testing.T) {
 	}
 	fixture.agent.events <- domain.TurnEnded{Status: domain.TurnSucceeded}
 	updatesUntil(t, chat, isTurnRecorded)
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWorktreeScopeDiffsTheSubagentsWorktreeFromItsForkPoint(t *testing.T) {
+	fixture := newFixture()
+	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	worktree := &domain.AgentWorktree{Path: "/work/web/.claude/worktrees/agent-a1", Branch: "worktree-agent-a1"}
+	fixture.agent.events <- domain.TurnBegan{}
+	fixture.agent.events <- domain.ToolUse{ID: "agent1", Name: "Agent"}
+	fixture.agent.events <- domain.SubagentStarted{ToolUseID: "agent1", AgentID: "a1", Worktree: worktree}
+	fixture.agent.events <- domain.ToolUse{ID: "agent2", Name: "Agent"}
+	fixture.agent.events <- domain.SubagentStarted{ToolUseID: "agent2", AgentID: "a2", Worktree: &domain.AgentWorktree{Path: "/elsewhere/agent-a2"}}
+	fixture.agent.events <- domain.TurnEnded{Status: domain.TurnSucceeded}
+	updatesUntil(t, chat, isTurnRecorded)
+
+	files, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeWorktree, Agent: "agent1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Repo != "web" || !strings.HasPrefix(files[0].NewPath, "fork(/work/web/.claude/worktrees/agent-a1)..peek-web-") {
+		t.Errorf("files %+v", files)
+	}
+	for _, agent := range []string{"agent2", "nobody"} {
+		if _, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeWorktree, Agent: agent}); !errors.Is(err, domain.ErrNoWorktree) {
+			t.Errorf("%s: %v", agent, err)
+		}
+	}
 	if err := closeChat(t, chat); err != nil {
 		t.Fatal(err)
 	}

@@ -2,6 +2,8 @@ package git
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -72,7 +74,7 @@ func (store *SnapshotStore) record(ctx context.Context, repo domain.WorkspaceRep
 	if err != nil {
 		return "", err
 	}
-	cachedIndex := filepath.Join(snapshotRepo, "butterbot-index", store.workspaceKey)
+	cachedIndex := filepath.Join(snapshotRepo, "butterbot-index", store.workspaceKey+"-"+pathKey(worktreePath))
 	if err := os.MkdirAll(filepath.Dir(cachedIndex), 0o755); err != nil {
 		return "", err
 	}
@@ -203,7 +205,7 @@ func keepModTime(original, copied string) error {
 // relative to it, e.g. an agent's checkout for a subagent. Staged, each
 // would be an embedded repo: a commit id instead of its changes.
 func nestedWorktrees(ctx context.Context, worktreePath string) ([]string, error) {
-	listing, err := gitexec.Run(ctx, worktreePath, "worktree", "list", "--porcelain")
+	paths, err := worktreePaths(ctx, worktreePath)
 	if err != nil {
 		return nil, err
 	}
@@ -212,11 +214,7 @@ func nestedWorktrees(ctx context.Context, worktreePath string) ([]string, error)
 		return nil, err
 	}
 	var nested []string
-	for line := range strings.SplitSeq(listing, "\n") {
-		path, isWorktree := strings.CutPrefix(line, "worktree ")
-		if !isWorktree {
-			continue
-		}
+	for _, path := range paths {
 		if resolved, err := filepath.EvalSymlinks(path); err == nil {
 			path = resolved
 		}
@@ -227,6 +225,29 @@ func nestedWorktrees(ctx context.Context, worktreePath string) ([]string, error)
 		nested = append(nested, filepath.ToSlash(relative))
 	}
 	return nested, nil
+}
+
+// pathKey tells a repo's worktrees apart: a subagent's worktree shares the
+// repo's snapshot repo, but staging it into the repo's cached index would
+// hash every file that differs between them, each time.
+func pathKey(path string) string {
+	sum := sha256.Sum256([]byte(path))
+	return hex.EncodeToString(sum[:6])
+}
+
+// worktreePaths lists all worktrees of the repo at dir, its main one first.
+func worktreePaths(ctx context.Context, dir string) ([]string, error) {
+	listing, err := gitexec.Run(ctx, dir, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	var paths []string
+	for line := range strings.SplitSeq(listing, "\n") {
+		if path, isWorktree := strings.CutPrefix(line, "worktree "); isWorktree {
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
 }
 
 // copyFile leaves target empty when source does not exist yet.

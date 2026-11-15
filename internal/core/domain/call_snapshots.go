@@ -11,6 +11,9 @@ import (
 var (
 	ErrNoSuchToolCall = errors.New("no snapshots of such a tool call")
 	ErrNoAgentChanges = errors.New("the agent changed no files")
+	// ErrNoWorktree reports a subagent's worktree that is gone: merged,
+	// removed, or never made.
+	ErrNoWorktree = errors.New("the subagent's worktree is gone")
 )
 
 // StepsConflictError reports an agent's changes that cannot be told apart

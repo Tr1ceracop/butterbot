@@ -16,7 +16,7 @@ import (
 )
 
 func (chat *fakeChat) RenderDiff(_ context.Context, scope port.DiffScope, target port.DiffTarget) ([]domain.RenderedDiff, error) {
-	if scope.Kind == port.ScopeToolCall || scope.Kind == port.ScopeAgent {
+	if scope.Kind == port.ScopeToolCall || scope.Kind == port.ScopeAgent || scope.Kind == port.ScopeWorktree {
 		chat.callRequests = append(chat.callRequests, scope)
 		return chat.callDiffs[scope], chat.callErrors[scope]
 	}

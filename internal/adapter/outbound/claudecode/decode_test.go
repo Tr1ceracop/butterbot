@@ -508,3 +508,69 @@ func TestDecodeIdentifiesSubagentsOnce(t *testing.T) {
 		})
 	}
 }
+
+// worktree_subagent.jsonl: a foreground subagent with isolation "worktree"
+// that edits and keeps its worktree.
+// worktree_background.jsonl: a background one that edits, and a foreground
+// one that only reads, so Claude Code removes its worktree.
+func TestDecodeSubagentWorktrees(t *testing.T) {
+	events, _ := decodeFixture(t, "worktree_subagent.jsonl")
+	var calls []*domain.SubagentCall
+	for _, toolUse := range eventsOf[domain.ToolUse](events) {
+		if toolUse.Action.Subagent != nil {
+			calls = append(calls, toolUse.Action.Subagent)
+		}
+	}
+	if len(calls) != 1 || !calls[0].OwnWorktree {
+		t.Errorf("subagent calls %+v", calls)
+	}
+	kept := &domain.AgentWorktree{Path: "/box/wt/.claude/worktrees/agent-a85886997449e1c9b", Branch: "worktree-agent-a85886997449e1c9b"}
+	started := eventsOf[domain.SubagentStarted](events)
+	if len(started) != 1 || !reflect.DeepEqual(started[0].Worktree, kept) {
+		t.Errorf("started %+v", started)
+	}
+	var runs []*domain.SubagentRun
+	for _, result := range eventsOf[domain.ToolResult](events) {
+		if result.Subagent != nil {
+			runs = append(runs, result.Subagent)
+		}
+	}
+	if len(runs) != 1 || !reflect.DeepEqual(runs[0].Worktree, kept) {
+		t.Errorf("runs %+v", runs)
+	}
+
+	events, _ = decodeFixture(t, "worktree_background.jsonl")
+	worktrees := map[string]string{}
+	for _, event := range eventsOf[domain.SubagentStarted](events) {
+		if event.Worktree == nil {
+			t.Fatalf("%s without worktree", event.AgentID)
+		}
+		worktrees[event.AgentID] = event.Worktree.Path
+	}
+	want := map[string]string{
+		"a07401d4c95adbdc9": "/box/wt2/.claude/worktrees/agent-a07401d4c95adbdc9",
+		"ab27ecffc5eb234b4": "/box/wt2/.claude/worktrees/agent-ab27ecffc5eb234b4",
+	}
+	if !reflect.DeepEqual(worktrees, want) {
+		t.Errorf("worktrees %v", worktrees)
+	}
+	for _, result := range eventsOf[domain.ToolResult](events) {
+		if result.Subagent != nil && result.Subagent.Worktree != nil {
+			t.Errorf("run with worktree %+v; the background run has none yet, the reading one lost it", result.Subagent)
+		}
+	}
+}
+
+func TestDecodeMovesWorktreesToTheWorkspaceRoot(t *testing.T) {
+	decoder := decoder{workspaceRoot: "/home/user/work"}
+	decoder.agentDir = "/box/wt"
+	if got := decoder.hostPath("/box/wt/.claude/worktrees/agent-1"); got != "/home/user/work/.claude/worktrees/agent-1" {
+		t.Errorf("inside: %s", got)
+	}
+	if got := decoder.hostPath("/elsewhere/agent-1"); got != "/elsewhere/agent-1" {
+		t.Errorf("outside: %s", got)
+	}
+	if got := decoder.worktreeOf("a1").Path; got != "/home/user/work/.claude/worktrees/agent-a1" {
+		t.Errorf("derived: %s", got)
+	}
+}

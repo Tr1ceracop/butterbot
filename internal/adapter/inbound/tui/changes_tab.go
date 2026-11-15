@@ -144,10 +144,27 @@ func (chatModel model) shownTurn() int {
 	return scope.turn
 }
 
+// worktreeAgent tells whether the shown subagent works in a worktree of
+// its own: its changes are there, not in the workspace's snapshots.
+func (chatModel model) worktreeAgent() bool {
+	if chatModel.agent == "" {
+		return false
+	}
+	call := chatModel.transcript.agentCall(chatModel.agent)
+	return call != nil && call.subagentCall().OwnWorktree
+}
+
+// worktreeRemoved tells that the shown subagent finished without changes,
+// so the agent removed its worktree.
+func (chatModel model) worktreeRemoved() bool {
+	call := chatModel.transcript.agentCall(chatModel.agent)
+	return call != nil && worktreeRemoved(call)
+}
+
 // ownEdits tells whether the tab lays a subagent's edits out from its
 // calls: it has no snapshotted calls, e.g. in a session logged without them.
 func (chatModel model) ownEdits() bool {
-	if chatModel.agent == "" {
+	if chatModel.agent == "" || chatModel.worktreeAgent() {
 		return false
 	}
 	for _, toolUseID := range chatModel.calls.order {
@@ -161,6 +178,9 @@ func (chatModel model) ownEdits() bool {
 // viewScope is the scope the tab shows: a subagent's view shows the
 // subagent's changes.
 func (chatModel model) viewScope() changesScope {
+	if chatModel.worktreeAgent() {
+		return changesScope{kind: port.ScopeWorktree, agent: chatModel.agent}
+	}
 	if chatModel.agent != "" {
 		return changesScope{kind: port.ScopeAgent, agent: chatModel.agent}
 	}
@@ -176,6 +196,8 @@ func (chatModel model) shownScope() port.DiffScope {
 		return port.DiffScope{Kind: port.ScopeToolCall, ToolUseID: scope.toolUseID}
 	case port.ScopeAgent:
 		return port.DiffScope{Kind: port.ScopeAgent, Agent: scope.agent}
+	case port.ScopeWorktree:
+		return port.DiffScope{Kind: port.ScopeWorktree, Agent: scope.agent}
 	}
 	return port.DiffScope{Kind: port.ScopeBranch}
 }
@@ -203,7 +225,8 @@ func (chatModel model) scopeEndsNow() bool {
 
 // scopeGrows tells whether the shown diff may change as calls finish.
 func (chatModel model) scopeGrows() bool {
-	return chatModel.scopeEndsNow() || (!chatModel.ownEdits() && chatModel.viewScope().kind == port.ScopeAgent)
+	kind := chatModel.viewScope().kind
+	return chatModel.scopeEndsNow() || kind == port.ScopeWorktree || (!chatModel.ownEdits() && kind == port.ScopeAgent)
 }
 
 // diffKey is the load the tab shows; false when there is nothing to load,
@@ -244,6 +267,10 @@ func (chatModel model) emptyReason() string {
 		}
 		if _, known := chatModel.calls.snapshots.Call(scope.toolUseID); !known {
 			return chatModel.callLabel(scope.toolUseID) + " has no snapshots: its changes are unknown."
+		}
+	case port.ScopeWorktree:
+		if chatModel.worktreeRemoved() {
+			return "The subagent changed no files: its worktree was removed."
 		}
 	case port.ScopeAgent:
 		agents := chatModel.calls.snapshots.Agents()
@@ -495,6 +522,11 @@ func (chatModel model) scopeLabel() string {
 		return chatModel.callLabel(scope.toolUseID) + live
 	case port.ScopeAgent:
 		return chatModel.agentLabel(scope.agent) + live
+	case port.ScopeWorktree:
+		if worktree, known := chatModel.transcript.worktrees.Of(scope.agent); known {
+			return "worktree · " + worktree.Branch + live
+		}
+		return "worktree" + live
 	}
 	return "branch"
 }
@@ -910,6 +942,10 @@ func (chatModel model) noChangesMessage() string {
 		return chatModel.callLabel(scope.toolUseID) + " changed no files."
 	case scope.kind == port.ScopeAgent:
 		return capitalized(chatModel.agentLabel(scope.agent)) + " changed no files."
+	case scope.kind == port.ScopeWorktree && chatModel.scopeEndsNow():
+		return "The subagent's worktree has no changes so far."
+	case scope.kind == port.ScopeWorktree:
+		return "The subagent's worktree has no changes."
 	}
 	return "No changes on the branch."
 }
@@ -917,6 +953,9 @@ func (chatModel model) noChangesMessage() string {
 // diffErrorLines explains a failed load; an agent's changes mixed up with
 // another's are no fault, so they read as advice.
 func (chatModel model) diffErrorLines(err error, width int) []string {
+	if errors.Is(err, domain.ErrNoWorktree) {
+		return []string{dimStyle.Render(truncate("The subagent's worktree is gone: merged, removed, or not made yet.", width))}
+	}
 	if errors.Is(err, domain.ErrNoAgentChanges) {
 		return []string{dimStyle.Render(truncate(capitalized(chatModel.agentLabel(chatModel.viewScope().agent))+" changed no files.", width))}
 	}

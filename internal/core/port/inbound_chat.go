@@ -33,6 +33,9 @@ const (
 	// ScopeAgent is the changes of the agent's own finished tool calls,
 	// without the changes made in between by others.
 	ScopeAgent
+	// ScopeWorktree runs from where a subagent's worktree left its repo to
+	// the worktree now, for a subagent with a worktree of its own.
+	ScopeWorktree
 )
 
 // DiffScope selects what a ChatSession.Diff compares.
@@ -42,7 +45,8 @@ type DiffScope struct {
 	Turn int
 	// ToolUseID is the call of a ScopeToolCall.
 	ToolUseID string
-	// Agent is the subagent call of a ScopeAgent, empty for the main agent.
+	// Agent is the subagent call of a ScopeAgent, empty for the main agent,
+	// or of a ScopeWorktree.
 	Agent string
 }
 

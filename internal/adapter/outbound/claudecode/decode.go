@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +21,7 @@ type envelope struct {
 	Subtype         string       `json:"subtype"`
 	SessionID       string       `json:"session_id"`
 	Model           string       `json:"model"`
+	Cwd             string       `json:"cwd"`
 	ParentToolUseID *string      `json:"parent_tool_use_id"`
 	Message         *message     `json:"message"`
 	Event           *streamEvent `json:"event"`
@@ -87,6 +89,8 @@ type agentResult struct {
 	Content           json.RawMessage `json:"content"`
 	TotalToolUseCount int             `json:"totalToolUseCount"`
 	TotalDurationMS   int64           `json:"totalDurationMs"`
+	WorktreePath      string          `json:"worktreePath"`
+	WorktreeBranch    string          `json:"worktreeBranch"`
 }
 
 type patchHunk struct {
@@ -176,6 +180,10 @@ type controlRequest struct {
 // context comes from its latest message, the window size of its model only
 // from results, so the decoder keeps both to report them together.
 type decoder struct {
+	// workspaceRoot is the agent's directory as butterbot sees it; agentDir
+	// the same as the agent reports it, which differs inside a container.
+	workspaceRoot     string
+	agentDir          string
 	sessionID         string
 	toolKinds         map[string]domain.ToolKind
 	previousTotalCost float64
@@ -184,6 +192,8 @@ type decoder struct {
 	contextWindows    map[string]int
 	contexts          map[string]agentContext
 	rateLimits        []domain.RateLimit
+	// ownWorktree holds the subagent calls that asked for a worktree.
+	ownWorktree map[string]bool
 }
 
 // agentContext is an agent's latest reported context, by its parent tool
@@ -233,6 +243,12 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 					decoder.toolKinds = map[string]domain.ToolKind{}
 				}
 				decoder.toolKinds[toolUse.ID] = toolUse.Action.Kind
+				if subagent := toolUse.Action.Subagent; subagent != nil && subagent.OwnWorktree {
+					if decoder.ownWorktree == nil {
+						decoder.ownWorktree = map[string]bool{}
+					}
+					decoder.ownWorktree[toolUse.ID] = true
+				}
 			}
 		}
 		return append(events, decoder.contextUsed(parent, parsed.Message)...), nil, nil
@@ -253,6 +269,9 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 			// The structured result belongs to the event's only tool result.
 			if len(events) == 1 {
 				addStructure(&result, parsed.ToolUseResult)
+			}
+			if result.Subagent != nil && result.Subagent.Worktree != nil {
+				result.Subagent.Worktree.Path = decoder.hostPath(result.Subagent.Worktree.Path)
 			}
 			delete(decoder.toolKinds, result.ToolUseID)
 			events[index] = result
@@ -292,6 +311,9 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 
 // turnBegan reads the init event claude sends at the start of every turn.
 func (decoder *decoder) turnBegan(init envelope) []domain.AgentEvent {
+	if init.Cwd != "" {
+		decoder.agentDir = init.Cwd
+	}
 	var events []domain.AgentEvent
 	if init.SessionID != decoder.sessionID {
 		decoder.sessionID = init.SessionID
@@ -343,7 +365,38 @@ func (decoder *decoder) identify(kind domain.TaskKind, fields taskFields) []doma
 		decoder.identified = map[string]bool{}
 	}
 	decoder.identified[fields.TaskID] = true
-	return []domain.AgentEvent{domain.SubagentStarted{ToolUseID: fields.TaskToolUseID, AgentID: fields.TaskID}}
+	started := domain.SubagentStarted{ToolUseID: fields.TaskToolUseID, AgentID: fields.TaskID}
+	if decoder.ownWorktree[fields.TaskToolUseID] {
+		started.Worktree = decoder.worktreeOf(fields.TaskID)
+	}
+	return []domain.AgentEvent{started}
+}
+
+// worktreeOf is where Claude Code puts a subagent's worktree: below the
+// repo it runs in, which is the workspace root, on a branch named after it.
+// Only a foreground subagent's result reports it.
+func (decoder *decoder) worktreeOf(agentID string) *domain.AgentWorktree {
+	root := decoder.workspaceRoot
+	if root == "" {
+		root = decoder.agentDir
+	}
+	return &domain.AgentWorktree{
+		Path:   filepath.Join(root, ".claude", "worktrees", "agent-"+agentID),
+		Branch: "worktree-agent-" + agentID,
+	}
+}
+
+// hostPath moves a path the agent reports below its directory to the
+// workspace root.
+func (decoder *decoder) hostPath(path string) string {
+	if decoder.workspaceRoot == "" || decoder.agentDir == "" {
+		return path
+	}
+	relative, err := filepath.Rel(decoder.agentDir, path)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return path
+	}
+	return filepath.Join(decoder.workspaceRoot, relative)
 }
 
 // taskEnded reads the notification that ends a run. Claude sends a
@@ -613,6 +666,9 @@ func subagentRun(raw json.RawMessage) *domain.SubagentRun {
 		Status:       parsed.Status,
 		ToolUseCount: parsed.TotalToolUseCount,
 		Duration:     time.Duration(parsed.TotalDurationMS) * time.Millisecond,
+	}
+	if parsed.WorktreePath != "" {
+		run.Worktree = &domain.AgentWorktree{Path: parsed.WorktreePath, Branch: parsed.WorktreeBranch}
 	}
 	if parsed.HandbackReport != nil && parsed.HandbackReport.Text != "" {
 		run.Report = parsed.HandbackReport.Text

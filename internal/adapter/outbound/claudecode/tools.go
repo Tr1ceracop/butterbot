@@ -86,6 +86,7 @@ func DescribeTool(toolName string, input map[string]any) domain.ToolAction {
 			Description: text("description"),
 			Prompt:      text("prompt"),
 			Background:  background,
+			OwnWorktree: text("isolation") == "worktree",
 		}
 	}
 	if server, tool, isMCP := mcpTool(toolName); isMCP {
