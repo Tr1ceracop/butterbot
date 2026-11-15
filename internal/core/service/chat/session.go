@@ -433,6 +433,10 @@ func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent
 			time.AfterFunc(session.dependencies.TakeGrace, func() { session.post(takeGraceOverCommand{takeWait: takeWait}) })
 		}
 		session.sendNext(ctx)
+	case domain.ContextUsed:
+		session.publish(domain.ContextChanged{Agent: event.ParentToolUseID, Usage: event.Usage})
+	case domain.RateLimitsReported:
+		session.publish(domain.RateLimitsChanged{Limits: slices.Clone(event.Limits)})
 	case domain.AgentWarning:
 		session.warn(event.Text)
 	}

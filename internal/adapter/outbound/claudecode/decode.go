@@ -3,8 +3,11 @@
 package claudecode
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +36,10 @@ type envelope struct {
 	ToolResultMeta []toolResultMeta `json:"tool_result_meta"`
 	// IsReplay marks claude's echo of a message it took up.
 	IsReplay bool `json:"isReplay"`
+
+	// ModelUsage is the process's usage so far, keyed by model.
+	ModelUsage    map[string]modelUsage `json:"modelUsage"`
+	RateLimitInfo *rateLimitInfo        `json:"rate_limit_info"`
 }
 
 // taskFields are the fields of the task_* system events.
@@ -93,6 +100,38 @@ type patchHunk struct {
 type message struct {
 	// Content is a string or a list of blocks.
 	Content json.RawMessage `json:"content"`
+	Model   string          `json:"model"`
+	Usage   *messageUsage   `json:"usage"`
+}
+
+type messageUsage struct {
+	InputTokens              int `json:"input_tokens"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+}
+
+// contextTokens is what the request put into the context window.
+func (usage messageUsage) contextTokens() int {
+	return usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens
+}
+
+// rateLimitInfo reports the windows in unifiedWindows; older versions of
+// claude report only the window of rateLimitType, at the top level.
+type rateLimitInfo struct {
+	RateLimitType  string                     `json:"rateLimitType"`
+	Utilization    *float64                   `json:"utilization"`
+	ResetsAt       int64                      `json:"resetsAt"`
+	UnifiedWindows map[string]rateLimitWindow `json:"unifiedWindows"`
+}
+
+type rateLimitWindow struct {
+	Utilization *float64 `json:"utilization"`
+	ResetsAt    int64    `json:"resetsAt"`
+}
+
+var rateLimitWindows = map[string]time.Duration{
+	"five_hour": 5 * time.Hour,
+	"seven_day": 7 * 24 * time.Hour,
 }
 
 type contentBlock struct {
@@ -117,7 +156,8 @@ type streamEvent struct {
 }
 
 type modelUsage struct {
-	CostUSD float64 `json:"costUSD"`
+	CostUSD       float64 `json:"costUSD"`
+	ContextWindow int     `json:"contextWindow"`
 }
 
 type controlRequest struct {
@@ -132,13 +172,25 @@ type controlRequest struct {
 // every turn; the decoder passes it on once. It remembers the tool kinds of
 // open calls, as a result does not name its tool, the process's cumulative
 // cost, as a result without per-turn usage reports only that, and the
-// background tasks, as their later events lack most fields.
+// background tasks, as their later events lack most fields. Each agent's
+// context comes from its latest message, the window size of its model only
+// from results, so the decoder keeps both to report them together.
 type decoder struct {
 	sessionID         string
 	toolKinds         map[string]domain.ToolKind
 	previousTotalCost float64
 	tasks             map[string]domain.Task
 	identified        map[string]bool
+	contextWindows    map[string]int
+	contexts          map[string]agentContext
+	rateLimits        []domain.RateLimit
+}
+
+// agentContext is an agent's latest reported context, by its parent tool
+// call.
+type agentContext struct {
+	model string
+	usage domain.ContextUsage
 }
 
 // decode returns the line's events and, for a control request nobody else
@@ -183,7 +235,9 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 				decoder.toolKinds[toolUse.ID] = toolUse.Action.Kind
 			}
 		}
-		return events, nil, nil
+		return append(events, decoder.contextUsed(parent, parsed.Message)...), nil, nil
+	case "rate_limit_event":
+		return decoder.rateLimitsReported(parsed.RateLimitInfo), nil, nil
 	case "user":
 		if parsed.IsReplay && parsed.ParentToolUseID == nil {
 			return []domain.AgentEvent{domain.MessageTaken{}}, nil, nil
@@ -209,12 +263,13 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 		if parsed.IsError || parsed.Subtype != "success" {
 			status = domain.TurnFailed
 		}
-		return []domain.AgentEvent{domain.TurnEnded{
+		events := decoder.windowsLearned(parsed.ModelUsage)
+		return append(events, domain.TurnEnded{
 			Status:   status,
 			Result:   parsed.Result,
 			CostUSD:  decoder.turnCost(parsed),
 			Duration: time.Duration(parsed.DurationMS) * time.Millisecond,
-		}}, nil, nil
+		}), nil, nil
 	case "control_request":
 		if parsed.Request != nil && parsed.Request.Subtype == "can_use_tool" {
 			return []domain.AgentEvent{domain.PermissionRequested{
@@ -344,6 +399,109 @@ func (decoder *decoder) turnCost(result envelope) float64 {
 		return result.TotalCostUSD
 	}
 	return result.TotalCostUSD - previousTotal
+}
+
+// contextUsed reports an agent's context when its message changed it.
+// Claude repeats a message's usage on each of its content blocks.
+func (decoder *decoder) contextUsed(parent string, message *message) []domain.AgentEvent {
+	if message == nil || message.Usage == nil {
+		return nil
+	}
+	used := message.Usage.contextTokens()
+	// Messages claude makes up itself, e.g. on an interrupt, have no usage.
+	if used == 0 {
+		return nil
+	}
+	latest := agentContext{model: message.Model, usage: domain.ContextUsage{UsedTokens: used, WindowTokens: decoder.contextWindow(message.Model)}}
+	if decoder.contexts[parent] == latest {
+		return nil
+	}
+	if decoder.contexts == nil {
+		decoder.contexts = map[string]agentContext{}
+	}
+	decoder.contexts[parent] = latest
+	return []domain.AgentEvent{domain.ContextUsed{ParentToolUseID: parent, Usage: latest.usage}}
+}
+
+// windowsLearned reads the models' window sizes from a result and reports
+// the contexts whose window it changed.
+func (decoder *decoder) windowsLearned(usageByModel map[string]modelUsage) []domain.AgentEvent {
+	for model, usage := range usageByModel {
+		if usage.ContextWindow <= 0 {
+			continue
+		}
+		if decoder.contextWindows == nil {
+			decoder.contextWindows = map[string]int{}
+		}
+		decoder.contextWindows[model] = usage.ContextWindow
+	}
+	var events []domain.AgentEvent
+	for _, parent := range slices.Sorted(maps.Keys(decoder.contexts)) {
+		latest := decoder.contexts[parent]
+		window := decoder.contextWindow(latest.model)
+		if window == latest.usage.WindowTokens {
+			continue
+		}
+		latest.usage.WindowTokens = window
+		decoder.contexts[parent] = latest
+		events = append(events, domain.ContextUsed{ParentToolUseID: parent, Usage: latest.usage})
+	}
+	return events
+}
+
+// contextWindow is the model's window size, 0 while unknown. Results may
+// key a model by a variant of its message's name, as "…[1m]"; a lone known
+// window stands in for a name that matches none.
+func (decoder *decoder) contextWindow(model string) int {
+	if window, known := decoder.contextWindows[model]; known {
+		return window
+	}
+	for key, window := range decoder.contextWindows {
+		if base, _, _ := strings.Cut(key, "["); base == model {
+			return window
+		}
+	}
+	if len(decoder.contextWindows) == 1 {
+		for _, window := range decoder.contextWindows {
+			return window
+		}
+	}
+	return 0
+}
+
+// rateLimitsReported reports the windows' utilization when it changed; a
+// window an event leaves out keeps its last report.
+func (decoder *decoder) rateLimitsReported(info *rateLimitInfo) []domain.AgentEvent {
+	if info == nil {
+		return nil
+	}
+	windows := info.UnifiedWindows
+	if len(windows) == 0 && info.Utilization != nil {
+		windows = map[string]rateLimitWindow{info.RateLimitType: {Utilization: info.Utilization, ResetsAt: info.ResetsAt}}
+	}
+	limits := slices.Clone(decoder.rateLimits)
+	for name, window := range windows {
+		duration, known := rateLimitWindows[name]
+		if !known || window.Utilization == nil {
+			continue
+		}
+		limit := domain.RateLimit{Window: duration, Utilization: *window.Utilization}
+		if window.ResetsAt > 0 {
+			limit.ResetsAt = time.Unix(window.ResetsAt, 0)
+		}
+		index := slices.IndexFunc(limits, func(known domain.RateLimit) bool { return known.Window == duration })
+		if index < 0 {
+			limits = append(limits, limit)
+		} else {
+			limits[index] = limit
+		}
+	}
+	slices.SortFunc(limits, func(first, second domain.RateLimit) int { return cmp.Compare(first.Window, second.Window) })
+	if slices.Equal(limits, decoder.rateLimits) {
+		return nil
+	}
+	decoder.rateLimits = limits
+	return []domain.AgentEvent{domain.RateLimitsReported{Limits: slices.Clone(limits)}}
 }
 
 func deltaEvents(event *streamEvent) []domain.AgentEvent {
