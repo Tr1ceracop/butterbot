@@ -123,7 +123,7 @@ func TestClickMapsThroughTheScrolledChat(t *testing.T) {
 	chatModel := scrolledModel(t, 100)
 	_, bottomRow := cellOf(t, chatModel, "reply 11", 0)
 	for range 10 {
-		if strings.Contains(plainView(chatModel), "reply 6") {
+		if strings.Contains(plainView(chatModel), "reply 5") {
 			break
 		}
 		chatModel = wheelAt(t, chatModel, 5, bottomRow, tea.MouseWheelUp)

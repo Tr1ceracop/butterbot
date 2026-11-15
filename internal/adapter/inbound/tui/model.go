@@ -22,7 +22,9 @@ import (
 )
 
 const (
-	inputHeight = 3
+	// inputContentLimit caps the input's rows; without it the textarea
+	// refuses lines past its MaxHeight, which here only bounds its view.
+	inputContentLimit = 10000
 	// chatMargin is the blank space left and right of the chat's content.
 	chatMargin = 2
 	// headerMargin sets the header frame a little wider than the chat's.
@@ -108,6 +110,8 @@ type model struct {
 	// copies of the model share them, and only Update writes to them.
 	changes  map[string]*renderedChange
 	markdown map[string]string
+	// promptEditor opens the input's text in an external editor.
+	promptEditor promptEditor
 
 	diffPane changesState
 	// calls follows every call's snapshots, shared by copies like changes.
@@ -141,7 +145,9 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 	input.ShowLineNumbers = false
 	input.Prompt = ""
 	input.CharLimit = 0
-	input.SetHeight(inputHeight)
+	input.DynamicHeight = true
+	input.MaxContentHeight = inputContentLimit
+	input.SetHeight(1)
 	input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("enter"))
 	inputStyles := input.Styles()
 	inputStyles.Focused.CursorLine = lipgloss.NewStyle()
@@ -160,6 +166,7 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 		input:            input,
 		changes:          map[string]*renderedChange{},
 		markdown:         map[string]string{},
+		promptEditor:     externalEditor,
 		calls:            newCallLog(),
 		liveInterval:     liveRefreshInterval,
 		diffs:            map[diffKey]*loadedDiff{},
@@ -223,6 +230,10 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return chatModel, nil
 	case hostViewMsg:
 		return chatModel, chatModel.runHostView(msg)
+	case promptEditedMsg:
+		chatModel.promptEdited(msg)
+		chatModel.layout(false)
+		return chatModel, nil
 	case hostViewDoneMsg:
 		if msg.err != nil {
 			chatModel.notice = "host view: " + msg.err.Error()
@@ -268,7 +279,11 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	var inputCmd, commentCmd tea.Cmd
 	if chatModel.agent == "" {
+		inputHeight := chatModel.input.Height()
 		chatModel.input, inputCmd = chatModel.input.Update(msg)
+		if chatModel.input.Height() != inputHeight {
+			chatModel.layout(false)
+		}
 	}
 	if chatModel.diffPane.review.composing {
 		chatModel.commentInput, commentCmd = chatModel.commentInput.Update(msg)
@@ -306,6 +321,7 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if keystroke == "ctrl+c" {
 		chatModel.interruptOrClear()
+		chatModel.layout(false)
 		return chatModel, nil
 	}
 	if chatModel.command.active {
@@ -317,6 +333,9 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		cmd := chatModel.handleCommentKey(msg)
 		chatModel.layout(false)
 		return chatModel, cmd
+	}
+	if keystroke == "ctrl+g" && chatModel.agent == "" && !chatModel.paneHasKeys() && !chatModel.agentsView.open {
+		return chatModel, chatModel.editPrompt()
 	}
 	if chatModel.inserting {
 		if keystroke == "esc" {
@@ -511,9 +530,10 @@ func (chatModel *model) layout(resized bool) {
 	}
 	following := chatModel.viewport.AtBottom() || resized
 	chatWidth := chatModel.chatContentWidth()
+	chatModel.input.MaxHeight = chatModel.inputMaxHeight()
 	chatModel.input.SetWidth(max(chatWidth-inputFrameWidth, 1))
 	chatModel.commentInput.SetWidth(max(chatModel.paneWidth()-diffGutterWidth-inputFrameWidth, 1))
-	transcriptHeight := chatModel.bodyHeight() - inputHeight - inputFrameHeight - chatModel.promptHeight()
+	transcriptHeight := chatModel.bodyHeight() - chatModel.input.Height() - inputFrameHeight - chatModel.promptHeight()
 	chatModel.viewport.SetWidth(chatWidth)
 	chatModel.viewport.SetHeight(max(transcriptHeight, 1))
 	content, itemStarts := chatModel.transcript.render(chatModel.agent, chatWidth, chatModel.spinner.View(), chatModel.markedItem())
@@ -545,6 +565,11 @@ func (chatModel *model) layout(resized bool) {
 	}
 	chatModel.syncPane()
 	chatModel.syncChanges()
+}
+
+// inputMaxHeight lets the input grow to half the body, then it scrolls.
+func (chatModel model) inputMaxHeight() int {
+	return max(chatModel.bodyHeight()/2-inputFrameHeight, 1)
 }
 
 func (chatModel model) promptHeight() int {
@@ -635,7 +660,7 @@ func (chatModel model) inputView() string {
 		return chatModel.input.View()
 	}
 	note := truncate(readOnlyNote, max(chatModel.chatContentWidth()-inputFrameWidth, 1))
-	lines := make([]string, inputHeight)
+	lines := make([]string, chatModel.input.Height())
 	lines[0] = dimStyle.Render(note)
 	return strings.Join(lines, "\n")
 }
@@ -709,7 +734,7 @@ func (chatModel model) statusView() string {
 	case chatModel.command.active:
 		keys = []string{"tab complete", "enter run", "esc cancel"}
 	case chatModel.inserting && !chatModel.diffPane.review.composing:
-		keys = []string{"esc normal mode", "enter newline"}
+		keys = []string{"esc normal mode", "enter newline", "ctrl+g editor"}
 	case chatModel.agentsView.open:
 		keys = []string{"j/k select", "enter open", "x remove inactive", "a all", "esc back"}
 		if chatModel.agentFilter.showAll {
@@ -743,6 +768,7 @@ func (chatModel model) statusView() string {
 		if !chatModel.viewport.AtBottom() {
 			keys = append(keys, "j newest")
 		}
+		keys = append(keys, "ctrl+g editor")
 	}
 	left := chatModel.modeBadge() + " " + statusStyle.Render(strings.Join(keys, " · "))
 	if chatModel.notice != "" {

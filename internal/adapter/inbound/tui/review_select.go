@@ -13,7 +13,9 @@ import (
 )
 
 // commentEditorHeight is the editor's title line and its framed text area.
-const commentEditorHeight = 1 + inputHeight + 2
+const commentEditorHeight = 1 + commentInputHeight + 2
+
+const commentInputHeight = 3
 
 // reviewState is a line selection in the Changes tab and the comment on it.
 type reviewState struct {
@@ -68,7 +70,7 @@ func newCommentInput() textarea.Model {
 	input.ShowLineNumbers = false
 	input.Prompt = ""
 	input.CharLimit = 0
-	input.SetHeight(inputHeight)
+	input.SetHeight(commentInputHeight)
 	input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("enter"))
 	inputStyles := input.Styles()
 	inputStyles.Focused.CursorLine = lipgloss.NewStyle()
