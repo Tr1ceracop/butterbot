@@ -19,6 +19,8 @@ type Options struct {
 	RootDir string
 	// Notices open the transcript, e.g. warnings from opening the workspace.
 	Notices []string
+	// NoMouse leaves the mouse to the terminal, e.g. to select text.
+	NoMouse bool
 	Input   io.Reader
 	Output  io.Writer
 }

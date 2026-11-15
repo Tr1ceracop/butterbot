@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -48,18 +49,30 @@ func wheelAt(t *testing.T, chatModel model, column, row int, button tea.MouseBut
 	return runCmd(t, updated.(model), cmd)
 }
 
-func withMouse(t *testing.T, chatModel model) model {
-	t.Helper()
-	chatModel, _ = press(t, chatModel, altM)
-	return chatModel
+func TestMouseOnByDefault(t *testing.T) {
+	chatModel := sessionModel(&fakeChat{}, 160)
+	if chatModel.View().MouseMode != tea.MouseModeCellMotion || !chatModel.mouse {
+		t.Fatal("mouse off by default")
+	}
+	if status := lineWith(t, plainView(chatModel), "enter send"); !strings.Contains(status, "alt+m select text") || strings.Contains(status, "mouse off") {
+		t.Errorf("status %q", status)
+	}
+}
+
+func TestNoMouseOptionStartsWithMouseOff(t *testing.T) {
+	chatModel := newModel(context.Background(), &fakeChat{}, Options{NoMouse: true})
+	if chatModel.mouse || chatModel.View().MouseMode != tea.MouseModeNone {
+		t.Error("mouse on despite NoMouse")
+	}
 }
 
 func TestAltMTogglesMouseMode(t *testing.T) {
-	chatModel := sessionModel(&fakeChat{}, 160)
+	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), altM)
 	if chatModel.View().MouseMode != tea.MouseModeNone || chatModel.mouse {
-		t.Fatal("mouse on by default")
+		t.Fatal("alt+m does not turn the mouse off")
 	}
-	if status := lineWith(t, plainView(chatModel), "enter send"); !strings.Contains(status, "alt+m mouse") || strings.Contains(status, "mouse on") {
+	status := lineWith(t, plainView(chatModel), "enter send")
+	if !strings.Contains(status, "mouse off") || !strings.Contains(status, "alt+m mouse on") {
 		t.Errorf("status %q", status)
 	}
 	group := "Edited 1 file"
@@ -67,23 +80,23 @@ func TestAltMTogglesMouseMode(t *testing.T) {
 		t.Error("a click acted while the mouse is off")
 	}
 
-	chatModel = withMouse(t, chatModel)
+	chatModel, _ = press(t, chatModel, altM)
 	if chatModel.View().MouseMode != tea.MouseModeCellMotion {
-		t.Error("alt+m does not turn the mouse on")
+		t.Error("alt+m does not turn the mouse back on")
 	}
-	lineWith(t, plainView(chatModel), "mouse on")
+	if strings.Contains(plainView(chatModel), "mouse off") {
+		t.Error("status still says mouse off")
+	}
 
 	chatModel, _ = press(t, chatModel, ctrlO, altM)
 	if chatModel.mouse || chatModel.View().MouseMode != tea.MouseModeNone || !chatModel.paneHasKeys() {
 		t.Errorf("alt+m with the pane focused: mouse %v, pane %+v", chatModel.mouse, chatModel.pane)
 	}
-	if strings.Contains(plainView(chatModel), "mouse on") {
-		t.Error("status still says mouse on")
-	}
+	lineWith(t, plainView(chatModel), "mouse off")
 }
 
 func TestClickingAGroupOpensItsFirstCall(t *testing.T) {
-	chatModel := withMouse(t, sessionModel(&fakeChat{}, 100))
+	chatModel := sessionModel(&fakeChat{}, 100)
 	chatModel = clickOn(t, chatModel, "Edited 1 file", 0)
 	if !chatModel.paneHasKeys() || chatModel.pane.tab != toolsTab || chatModel.selectedCall().called.ID != "e1" {
 		t.Fatalf("pane %+v, selected %v", chatModel.pane, chatModel.selectedCall())
@@ -105,7 +118,7 @@ func TestClickingAGroupOpensItsFirstCall(t *testing.T) {
 
 func TestClickingATurnOpensItsChanges(t *testing.T) {
 	chat := changesChat()
-	chatModel := withMouse(t, sessionModel(chat, 160))
+	chatModel := sessionModel(chat, 160)
 	chatModel = clickOn(t, chatModel, "turn 1 ·", 0)
 	if !chatModel.paneHasKeys() || chatModel.pane.tab != changesTab || chatModel.shownTurn() != 1 || chatModel.diffPane.scope.latest {
 		t.Fatalf("pane %+v, scope %+v", chatModel.pane, chatModel.diffPane.scope)
@@ -128,7 +141,7 @@ func scrolledModel(t *testing.T, width int) model {
 			domain.EntryAdded{Entry: domain.AgentReply{Text: fmt.Sprintf("reply %d", index)}},
 		)
 	}
-	return withMouse(t, chatModel)
+	return chatModel
 }
 
 func TestClickMapsThroughTheScrolledChat(t *testing.T) {
@@ -163,7 +176,7 @@ func TestClickMapsThroughTheScrolledChat(t *testing.T) {
 }
 
 func TestSplitLayoutClicks(t *testing.T) {
-	chatModel := withMouse(t, sessionModel(&fakeChat{}, 160))
+	chatModel := sessionModel(&fakeChat{}, 160)
 	chatModel, _ = press(t, chatModel, ctrlO, shiftTabKey)
 	paneColumn := chatModel.chatWidth() + 1
 
@@ -204,7 +217,7 @@ func TestWheelScrollsTheDetail(t *testing.T) {
 		called("b1", "Bash", map[string]any{"command": "seq 100"}),
 		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "b1", Command: &domain.CommandOutput{Stdout: strings.Repeat("line\n", 99) + "last"}}},
 	)
-	chatModel, _ = press(t, withMouse(t, chatModel), ctrlO)
+	chatModel, _ = press(t, chatModel, ctrlO)
 	_, detailRow := cellOf(t, chatModel, "$ seq 100", 81)
 	chatModel = wheelAt(t, chatModel, 100, detailRow, tea.MouseWheelDown)
 	if chatModel.pane.detailOffset != wheelLines {
@@ -218,7 +231,7 @@ func TestWheelScrollsTheDetail(t *testing.T) {
 }
 
 func TestNarrowOverlayClicks(t *testing.T) {
-	chatModel := withMouse(t, sessionModel(&fakeChat{}, 110))
+	chatModel := sessionModel(&fakeChat{}, 110)
 	chatModel = clickOn(t, chatModel, "Read 1 file", 0)
 	if chatModel.split() || !chatModel.paneHasKeys() {
 		t.Fatalf("no overlay: pane %+v", chatModel.pane)
@@ -231,7 +244,7 @@ func TestNarrowOverlayClicks(t *testing.T) {
 
 func TestChangesTabClicks(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, withMouse(t, resized(newTestModel(chat), 160, 40)), ctrlD)
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD)
 	paneColumn := chatModel.chatWidth() + 1
 
 	chatModel = clickOn(t, chatModel, "A y.go", paneColumn)

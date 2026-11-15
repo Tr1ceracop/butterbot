@@ -431,7 +431,7 @@ func TestCommentEditorStaysInViewWhileScrolling(t *testing.T) {
 	}
 	long := domain.FileDiff{Repo: "api", NewPath: "long.go", Status: domain.FileAdded, Hunks: []domain.Hunk{{NewStart: 1, NewLines: 50, Lines: addedLines}}}
 	chat := &fakeChat{turns: []domain.Turn{turn1}, diffs: map[int][]domain.RenderedDiff{1: {renderedOf("a1", long)}}}
-	chatModel := withMouse(t, resized(newTestModel(chat), 160, 30))
+	chatModel := resized(newTestModel(chat), 160, 30)
 	chatModel = pressAndRun(t, chatModel, ctrlD, enterKey, letter('G'), letter('v'), letter('k'), letter('k'), letter('c'))
 	cursor := chatModel.diffPane.cursor
 	column, row := cellOf(t, chatModel, "+line 48", 0)

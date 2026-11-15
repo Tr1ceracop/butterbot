@@ -68,7 +68,7 @@ const examples = `  butterbot
 // New takes the agent types the factory knows; the first is the default.
 func New(newChat ChatFactory, build Build, agentTypes []string) *cobra.Command {
 	var settings Settings
-	var newSession, yolo, agentCommand bool
+	var newSession, yolo, agentCommand, noMouse bool
 	var agentKillCommand string
 	command := &cobra.Command{
 		Use:          "butterbot [flags] [-- agent args]",
@@ -99,7 +99,7 @@ func New(newChat ChatFactory, build Build, agentTypes []string) *cobra.Command {
 			if agentKillCommand != "" {
 				settings.AgentKillCommand = []string{"sh", "-c", agentKillCommand}
 			}
-			return runChat(cmd, newChat, settings, port.ChatOptions{New: newSession, Yolo: yolo, AgentArgs: agentArgs})
+			return runChat(cmd, newChat, settings, port.ChatOptions{New: newSession, Yolo: yolo, AgentArgs: agentArgs}, noMouse)
 		},
 	}
 	command.CompletionOptions.DisableDefaultCmd = true
@@ -108,6 +108,7 @@ func New(newChat ChatFactory, build Build, agentTypes []string) *cobra.Command {
 	flags.StringVar(&settings.Dir, "dir", "", "workspace root (default: found from the working directory)")
 	flags.StringVar(&settings.StateDir, "state", "", "state directory (default: <root>/.butterbot)")
 	flags.BoolVar(&newSession, "new", false, "start a new session instead of resuming the newest free one")
+	flags.BoolVar(&noMouse, "no-mouse", false, "start with the mouse off, leaving text selection to the terminal (alt+m toggles)")
 	flags.BoolVar(&yolo, "yolo", false, "skip the agent's permission prompts (claude: --dangerously-skip-permissions)")
 	flags.StringVar(&settings.AgentType, "agent-type", agentTypes[0], "the agent: "+strings.Join(agentTypes, ", "))
 	flags.BoolVar(&agentCommand, "agent", false, "the arguments after -- are the agent command, run instead of the agent type's default")
@@ -115,7 +116,7 @@ func New(newChat ChatFactory, build Build, agentTypes []string) *cobra.Command {
 	return command
 }
 
-func runChat(cmd *cobra.Command, newChat ChatFactory, settings Settings, options port.ChatOptions) error {
+func runChat(cmd *cobra.Command, newChat ChatFactory, settings Settings, options port.ChatOptions, noMouse bool) error {
 	input, output := cmd.InOrStdin(), cmd.OutOrStdout()
 	if !isTerminal(input) || !isTerminal(output) {
 		return errNeedsTerminal
@@ -145,6 +146,7 @@ func runChat(cmd *cobra.Command, newChat ChatFactory, settings Settings, options
 		Branch:  branch,
 		RootDir: workspace.Root,
 		Notices: notices,
+		NoMouse: noMouse,
 		Input:   input,
 		Output:  output,
 	})

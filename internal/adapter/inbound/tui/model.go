@@ -114,6 +114,7 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 		chat:         chat,
 		name:         options.Name,
 		branch:       options.Branch,
+		mouse:        !options.NoMouse,
 		spinner:      spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(toolStyle)),
 		transcript:   transcript{rootDir: options.RootDir},
 		viewport:     viewport.New(),
@@ -569,7 +570,11 @@ func (chatModel model) statusView() string {
 			keys = append(keys, "ctrl+end newest")
 		}
 	}
-	keys = append(keys, "alt+m mouse")
+	if chatModel.mouse {
+		keys = append(keys, "alt+m select text")
+	} else {
+		keys = append(keys, "alt+m mouse on")
+	}
 	left := statusStyle.Render(strings.Join(keys, " · "))
 	if chatModel.notice != "" {
 		left = statusBusyStyle.Render(chatModel.notice) + statusStyle.Render(" · ") + left
@@ -578,8 +583,8 @@ func (chatModel model) statusView() string {
 		left = statusBusyStyle.Render("permission waiting: shift+tab") + statusStyle.Render(" · ") + left
 	}
 	var rightParts []string
-	if chatModel.mouse {
-		rightParts = append(rightParts, statusBusyStyle.Render("mouse on"))
+	if !chatModel.mouse {
+		rightParts = append(rightParts, statusBusyStyle.Render("mouse off"))
 	}
 	if chatModel.sessionID != "" {
 		rightParts = append(rightParts, statusStyle.Render(shortID(chatModel.sessionID)))

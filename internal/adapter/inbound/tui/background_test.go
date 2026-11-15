@@ -102,7 +102,7 @@ func TestChangesTabStepsThroughBetweenTurns(t *testing.T) {
 
 func TestClickingBetweenTurnsOpensItsChanges(t *testing.T) {
 	chat := betweenChat()
-	chatModel := withMouse(t, resized(newTestModel(chat), 160, 40))
+	chatModel := resized(newTestModel(chat), 160, 40)
 	chatModel = clickOn(t, chatModel, "background work after turn 1", 0)
 	if !chatModel.paneHasKeys() || chatModel.pane.tab != changesTab || !chatModel.showsBetween() || chatModel.shownTurn() != 1 {
 		t.Fatalf("pane %+v, scope %+v", chatModel.pane, chatModel.diffPane.scope)
