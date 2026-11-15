@@ -150,6 +150,9 @@ func (store *SnapshotStore) writeTree(ctx context.Context, snapshotRepo, worktre
 		// git refuses an empty file as an index; a missing one is a fresh start.
 		err = os.Remove(workIndexPath)
 	}
+	if err == nil && reuse {
+		err = keepModTime(cachedIndex, workIndexPath)
+	}
 	if err != nil {
 		_ = os.Remove(workIndexPath)
 		return "", "", err
@@ -165,6 +168,17 @@ func (store *SnapshotStore) writeTree(ctx context.Context, snapshotRepo, worktre
 		return "", "", err
 	}
 	return trimLine(tree), workIndexPath, nil
+}
+
+// keepModTime gives the copy of an index the original's mtime. git trusts
+// an entry's stat data only for files older than the index; a fresh mtime
+// would hide a same-size rewrite made in the tick the index was written.
+func keepModTime(original, copied string) error {
+	info, err := os.Stat(original)
+	if err != nil {
+		return err
+	}
+	return os.Chtimes(copied, info.ModTime(), info.ModTime())
 }
 
 // copyFile leaves target empty when source does not exist yet.
