@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -69,6 +70,7 @@ type session struct {
 type toolStart struct {
 	at              time.Time
 	parentToolUseID string
+	action          domain.ToolAction
 }
 
 type runningTask struct {
@@ -377,12 +379,15 @@ func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent
 		session.log(domain.AgentReply{Text: event.Text, ParentToolUseID: event.ParentToolUseID})
 	case domain.ToolUse:
 		startedAt := session.dependencies.Now()
-		session.toolStarts[event.ID] = toolStart{at: startedAt, parentToolUseID: event.ParentToolUseID}
+		session.toolStarts[event.ID] = toolStart{at: startedAt, parentToolUseID: event.ParentToolUseID, action: event.Action}
 		session.log(domain.ToolCalled{ID: event.ID, Name: event.Name, Input: event.Input, Action: event.Action, ParentToolUseID: event.ParentToolUseID, At: startedAt})
 	case domain.ToolResult:
-		startedAt := session.toolStarts[event.ToolUseID].at
+		start := session.toolStarts[event.ToolUseID]
 		delete(session.toolStarts, event.ToolUseID)
-		session.log(domain.NewToolFinished(event, startedAt, session.dependencies.Now()))
+		if event.Edit == nil {
+			event.Edit = session.locateEdit(ctx, start.action, event)
+		}
+		session.log(domain.NewToolFinished(event, start.at, session.dependencies.Now()))
 	case domain.PermissionRequested:
 		session.mutex.Lock()
 		session.permissions[event.RequestID] = event
@@ -407,6 +412,41 @@ func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent
 		session.warn(event.Text)
 	}
 	return false
+}
+
+// locateEdit rebuilds the patch of an edit or write whose result lacks
+// one, as a subagent's do: from the file as the edit left it. It reads
+// only files inside the workspace.
+func (session *session) locateEdit(ctx context.Context, action domain.ToolAction, result domain.ToolResult) *domain.FileEdit {
+	if result.IsError || result.NotRun != "" || action.Change == nil || !session.insideWorkspace(action.Path) {
+		return nil
+	}
+	switch action.Kind {
+	case domain.ToolWrite:
+		written := domain.WrittenFile(action.Path, action.Change.Content)
+		return &written
+	case domain.ToolEdit:
+		if session.dependencies.Files == nil || len(action.Change.Edits) == 0 {
+			return nil
+		}
+		content, err := session.dependencies.Files.ReadFile(ctx, action.Path)
+		if err != nil {
+			return nil
+		}
+		if located, found := domain.LocateEdits(action.Path, string(content), action.Change.Edits); found {
+			return &located
+		}
+	}
+	return nil
+}
+
+func (session *session) insideWorkspace(path string) bool {
+	root := session.workspace.Root
+	if root == "" || !filepath.IsAbs(path) {
+		return false
+	}
+	relative, err := filepath.Rel(root, path)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, "../")
 }
 
 // decidesOrigin tells whether an event belongs to the turn's own content.

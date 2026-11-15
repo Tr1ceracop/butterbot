@@ -1,7 +1,10 @@
 package claudecode
 
 import (
+	"fmt"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
@@ -64,6 +67,17 @@ func TestFixtureActionsCarryTheInput(t *testing.T) {
 		t.Errorf("bash %+v", bash)
 	}
 
+	events, _ = decodeFixture(t, "subagent_edits.jsonl")
+	var replaceAll []bool
+	for _, toolUse := range eventsOf[domain.ToolUse](events) {
+		if toolUse.Name == "Edit" {
+			replaceAll = append(replaceAll, toolUse.Action.Change.Edits[0].ReplaceAll)
+		}
+	}
+	if !reflect.DeepEqual(replaceAll, []bool{false, true}) {
+		t.Errorf("replace_all %v", replaceAll)
+	}
+
 	events, _ = decodeFixture(t, "subagents.jsonl")
 	for _, toolUse := range eventsOf[domain.ToolUse](events) {
 		action := toolUse.Action
@@ -115,6 +129,57 @@ func TestDescribeTool(t *testing.T) {
 	} {
 		if got := DescribeTool(testCase.name, testCase.input); !reflect.DeepEqual(got, testCase.want) {
 			t.Errorf("%s:\n got %+v\nwant %+v", testCase.name, got, testCase.want)
+		}
+	}
+}
+
+// The subagents' edits come without a patch; replaying them on the file's
+// content shows they can be located from their input alone.
+func TestFixtureSubagentEditsCanBeLocated(t *testing.T) {
+	for _, fixture := range []string{"subagent_edits.jsonl", "background_edits.jsonl"} {
+		events, _ := decodeFixture(t, fixture)
+		content := "alpha\nbeta\ngamma\ndelta\ngamma\n"
+		actions := map[string]domain.ToolAction{}
+		var located []string
+		for _, event := range events {
+			switch event := event.(type) {
+			case domain.ToolUse:
+				actions[event.ID] = event.Action
+			case domain.ToolResult:
+				action := actions[event.ToolUseID]
+				if event.ParentToolUseID == "" || (action.Kind != domain.ToolEdit && action.Kind != domain.ToolWrite) {
+					continue
+				}
+				if event.Edit != nil {
+					t.Errorf("%s: %s reports a patch now; locating may be unnecessary", fixture, event.ToolUseID)
+				}
+				if action.Kind == domain.ToolWrite {
+					written := domain.WrittenFile(action.Path, action.Change.Content)
+					located = append(located, fmt.Sprintf("write %s %d lines", filepath.Base(written.Path), written.Hunks[0].NewLines))
+					continue
+				}
+				edit := action.Change.Edits[0]
+				count := 1
+				if edit.ReplaceAll {
+					count = -1
+				}
+				content = strings.Replace(content, edit.Old, edit.New, count)
+				fileEdit, found := domain.LocateEdits(action.Path, content, action.Change.Edits)
+				if !found {
+					t.Fatalf("%s: %s not located", fixture, event.ToolUseID)
+				}
+				var changed []string
+				for _, line := range fileEdit.Hunks[0].Lines {
+					if line.Kind == domain.LineAdded {
+						changed = append(changed, fmt.Sprintf("+%d %s", line.NewNo, line.Text))
+					}
+				}
+				located = append(located, strings.Join(changed, ","))
+			}
+		}
+		want := []string{"+2 BETA", "+3 GAMMA,+5 GAMMA", "write new.txt 2 lines"}
+		if !reflect.DeepEqual(located, want) {
+			t.Errorf("%s: located %q, want %q", fixture, located, want)
 		}
 	}
 }

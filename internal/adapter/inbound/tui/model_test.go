@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -76,10 +77,35 @@ func newTestModel(chat *fakeChat) model {
 	return updated.(model)
 }
 
+// commandCode marks a key that stands for a whole command line, see command.
+const commandCode = -1
+
+// command is a key press list entry that press expands into ":", the
+// line and enter.
+func command(line string) tea.KeyPressMsg {
+	return tea.KeyPressMsg{Code: commandCode, Text: line}
+}
+
+func expandCommands(keys []tea.KeyPressMsg) []tea.KeyPressMsg {
+	var expanded []tea.KeyPressMsg
+	for _, key := range keys {
+		if key.Code != commandCode {
+			expanded = append(expanded, key)
+			continue
+		}
+		expanded = append(expanded, letter(':'))
+		for _, character := range key.Text {
+			expanded = append(expanded, letter(character))
+		}
+		expanded = append(expanded, enterKey)
+	}
+	return expanded
+}
+
 func press(t *testing.T, chatModel model, keys ...tea.KeyPressMsg) (model, tea.Cmd) {
 	t.Helper()
 	var cmd tea.Cmd
-	for _, key := range keys {
+	for _, key := range expandCommands(keys) {
 		var updated tea.Model
 		updated, cmd = chatModel.Update(key)
 		chatModel = updated.(model)
@@ -87,11 +113,17 @@ func press(t *testing.T, chatModel model, keys ...tea.KeyPressMsg) (model, tea.C
 	return chatModel, cmd
 }
 
+// typeText types into the editor in focus in insert mode and returns to
+// normal mode, where enter sends.
 func typeText(t *testing.T, chatModel model, text string) model {
 	t.Helper()
+	if !chatModel.inserting {
+		chatModel, _ = press(t, chatModel, letter('i'))
+	}
 	for _, character := range text {
 		chatModel, _ = press(t, chatModel, tea.KeyPressMsg{Code: character, Text: string(character)})
 	}
+	chatModel, _ = press(t, chatModel, escKey)
 	return chatModel
 }
 
@@ -127,39 +159,84 @@ var (
 	ctrlC    = tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
 )
 
-var newlineKeys = map[string]tea.KeyPressMsg{
-	"shift+enter": {Code: tea.KeyEnter, Mod: tea.ModShift},
-	"alt+enter":   {Code: tea.KeyEnter, Mod: tea.ModAlt},
-	"ctrl+j":      {Code: 'j', Mod: tea.ModCtrl},
+func TestEnterInInsertModeIsANewline(t *testing.T) {
+	chat := &fakeChat{}
+	chatModel := newTestModel(chat)
+	if lineWith(t, plainView(chatModel), "NORMAL") == "" {
+		t.Fatal("does not start in normal mode")
+	}
+	chatModel, _ = press(t, chatModel, letter('i'), letter('a'), enterKey, letter('b'))
+	if !strings.Contains(plainView(chatModel), "INSERT") || len(chat.sent) != 0 {
+		t.Fatalf("insert mode: sent %q\n%s", chat.sent, plainView(chatModel))
+	}
+	chatModel, _ = press(t, chatModel, escKey, enterKey)
+	if len(chat.sent) != 1 || chat.sent[0] != "a\nb" {
+		t.Errorf("sent %q", chat.sent)
+	}
 }
 
-func TestNewlineKeysInsertANewlineInTheInput(t *testing.T) {
-	for name, newlineKey := range newlineKeys {
-		t.Run(name, func(t *testing.T) {
-			chat := &fakeChat{}
-			chatModel := typeText(t, newTestModel(chat), "first")
-			chatModel, _ = press(t, chatModel, newlineKey)
-			chatModel = typeText(t, chatModel, "second")
-			if len(chat.sent) != 0 {
-				t.Fatalf("%s sent %q", newlineKey, chat.sent)
+func TestNormalModeEditsTheInput(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		keys string
+		want string
+	}{
+		{"A appends", "Ax", "one two\nthreex"},
+		{"I inserts at the start", "Ix", "one two\nxthree"},
+		{"o opens a line below", "ox", "one two\nthree\nx"},
+		{"O opens a line above", "Ox", "one two\nx\nthree"},
+		{"dd deletes the line", "dd", "one two"},
+		{"gg then D cuts the first line", "ggD", "\nthree"},
+		{"0 then x deletes a character", "0x", "one two\nhree"},
+		{"gg w a inserts after a word", "gg0wix", "one xtwo\nthree"},
+		{"$ then a appends", "gg$ax", "one twox\nthree"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			chatModel := typeText(t, newTestModel(&fakeChat{}), "one two")
+			chatModel, _ = press(t, chatModel, letter('o'))
+			chatModel = typeText(t, chatModel, "three")
+			for _, character := range test.keys {
+				chatModel, _ = press(t, chatModel, letter(character))
 			}
-			press(t, chatModel, enterKey)
-			if len(chat.sent) != 1 || chat.sent[0] != "first\nsecond" {
-				t.Errorf("sent %q", chat.sent)
+			if got := chatModel.input.Value(); got != test.want {
+				t.Errorf("input %q, want %q", got, test.want)
 			}
 		})
 	}
 }
 
-func TestNewlineHintFollowsKeyDisambiguation(t *testing.T) {
-	chatModel := newTestModel(&fakeChat{})
-	assertContains(t, lineWith(t, plainView(chatModel), "enter send"), "ctrl+j newline")
-	updated, _ := chatModel.Update(tea.KeyboardEnhancementsMsg{Flags: 1})
-	chatModel = updated.(model)
-	assertContains(t, lineWith(t, plainView(chatModel), "enter send"), "shift+enter newline")
-	updated, _ = chatModel.Update(tea.KeyboardEnhancementsMsg{Flags: 0})
-	chatModel = updated.(model)
-	assertContains(t, lineWith(t, plainView(chatModel), "enter send"), "ctrl+j newline")
+func TestKPastTheInputsTopScrollsTheChat(t *testing.T) {
+	chatModel := resized(newTestModel(&fakeChat{}), 80, 20)
+	for index := range 30 {
+		chatModel = apply(chatModel, domain.EntryAdded{Entry: domain.AgentReply{Text: fmt.Sprintf("reply %d", index)}})
+	}
+	chatModel = typeText(t, chatModel, "a")
+	chatModel, _ = press(t, chatModel, letter('o'))
+	chatModel = typeText(t, chatModel, "b")
+	chatModel, _ = press(t, chatModel, letter('k'))
+	if chatModel.scrolling || chatModel.input.Line() != 0 {
+		t.Fatalf("k moves up in the input first: scrolling %v, line %d", chatModel.scrolling, chatModel.input.Line())
+	}
+	chatModel, _ = press(t, chatModel, letter('k'), letter('k'))
+	if !chatModel.scrolling || chatModel.viewport.AtBottom() || !strings.Contains(plainView(chatModel), "SCROLL") {
+		t.Fatalf("k at the top does not scroll: scrolling %v", chatModel.scrolling)
+	}
+	chatModel, _ = press(t, chatModel, letter('j'))
+	if !chatModel.scrolling {
+		t.Fatal("j left scrolling before the chat's end")
+	}
+	chatModel, _ = press(t, chatModel, letter('j'))
+	if !chatModel.viewport.AtBottom() {
+		t.Fatal("j does not scroll down")
+	}
+	chatModel, _ = press(t, chatModel, letter('j'))
+	if chatModel.scrolling {
+		t.Fatal("j at the chat's end does not return to the input")
+	}
+	chatModel, _ = press(t, chatModel, letter('j'))
+	if chatModel.input.Line() != 1 {
+		t.Errorf("j moves down in the input: line %d", chatModel.input.Line())
+	}
 }
 
 func TestSendsInputOnEnter(t *testing.T) {
@@ -191,7 +268,7 @@ func TestShowsTheConversation(t *testing.T) {
 		domain.ReplyStreamed{Text: "tests "},
 	)
 	view := plainView(chatModel)
-	for _, want := range []string{"earlier question", "┃ run the tests", "⚙ Ran 1 command", "▸", "All tests", "work · main · haiku", "turn 1 · ", "working", "23f19692", "esc interrupt"} {
+	for _, want := range []string{"earlier question", "┃ run the tests", "⚙ Ran 1 command", "▸", "All tests", "work · main · haiku", "turn 1 · ", "working", "23f19692", "ctrl+c interrupt"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view lacks %q:\n%s", want, view)
 		}
@@ -230,12 +307,7 @@ func TestPermissionPrompt(t *testing.T) {
 		}
 	}
 
-	chatModel = typeText(t, chatModel, "x")
-	if chatModel.input.Value() != "" {
-		t.Error("typing went to the input while a permission is open")
-	}
-	chatModel = typeText(t, chatModel, "y")
-	chatModel = typeText(t, chatModel, "n")
+	chatModel, _ = press(t, chatModel, letter('y'), letter('n'))
 	if !chat.answers["p1"].Allow || chat.answers["p2"].Allow || len(chatModel.permissions) != 0 {
 		t.Errorf("answers %+v, open %d", chat.answers, len(chatModel.permissions))
 	}
@@ -244,15 +316,15 @@ func TestPermissionPrompt(t *testing.T) {
 	}
 }
 
-func TestEscapeInterruptsAndCtrlCQuitsTwice(t *testing.T) {
+func TestCtrlCInterruptsAndColonQQuits(t *testing.T) {
 	chat := &fakeChat{}
 	chatModel := newTestModel(chat)
-	chatModel, _ = press(t, chatModel, escKey)
+	chatModel, _ = press(t, chatModel, ctrlC)
 	if chat.interrupts != 0 {
 		t.Error("interrupted while idle")
 	}
 	chatModel = apply(chatModel, domain.TurnStarted{Index: 1})
-	chatModel, _ = press(t, chatModel, escKey)
+	chatModel, _ = press(t, chatModel, ctrlC)
 	if chat.interrupts != 1 {
 		t.Errorf("interrupts %d", chat.interrupts)
 	}
@@ -264,16 +336,14 @@ func TestEscapeInterruptsAndCtrlCQuitsTwice(t *testing.T) {
 	if cmd != nil || chatModel.input.Value() != "" {
 		t.Error("ctrl+c with input should only clear it")
 	}
-	chatModel, cmd = press(t, chatModel, ctrlC)
-	if cmd != nil || !strings.Contains(plainView(chatModel), "ctrl+c again to quit") {
-		t.Error("first ctrl+c should arm quitting")
-	}
-	_, cmd = press(t, chatModel, ctrlC)
-	if cmd == nil {
-		t.Fatal("second ctrl+c does not quit")
-	}
-	if _, quits := cmd().(tea.QuitMsg); !quits {
-		t.Error("second ctrl+c does not quit")
+	for _, quit := range []string{"q", "quit"} {
+		_, cmd = press(t, chatModel, command(quit))
+		if cmd == nil {
+			t.Fatalf(":%s does not quit", quit)
+		}
+		if _, quits := cmd().(tea.QuitMsg); !quits {
+			t.Errorf(":%s does not quit", quit)
+		}
 	}
 }
 
@@ -283,7 +353,7 @@ func TestQuittingDuringATurnAsksBeforeKillingTheAgent(t *testing.T) {
 	yesKey := tea.KeyPressMsg{Code: 'y', Text: "y"}
 	noKey := tea.KeyPressMsg{Code: 'n', Text: "n"}
 
-	chatModel, cmd := press(t, chatModel, ctrlC, ctrlC)
+	chatModel, cmd := press(t, chatModel, command("q"))
 	if cmd != nil || !strings.Contains(plainView(chatModel), "A turn is running. Quit and stop the agent? y/n") {
 		t.Fatalf("no confirmation:\n%s", plainView(chatModel))
 	}
@@ -295,7 +365,7 @@ func TestQuittingDuringATurnAsksBeforeKillingTheAgent(t *testing.T) {
 		t.Error("prompt still shown after n")
 	}
 
-	chatModel, _ = press(t, chatModel, ctrlC, ctrlC)
+	chatModel, _ = press(t, chatModel, command("quit"))
 	chatModel, cmd = press(t, chatModel, yesKey)
 	if cmd == nil {
 		t.Fatal("y does not quit")
@@ -317,7 +387,7 @@ func TestAgentStopped(t *testing.T) {
 		t.Error("sent to a stopped agent")
 	}
 	view := plainView(chatModel)
-	if !strings.Contains(view, "the agent stopped: exit status 1") || !strings.Contains(view, "stopped") || !strings.Contains(view, "ctrl+c quit") {
+	if !strings.Contains(view, "the agent stopped: exit status 1") || !strings.Contains(view, "stopped") || !strings.Contains(view, ":q quit") {
 		t.Errorf("view:\n%s", view)
 	}
 }
@@ -480,7 +550,7 @@ func TestResumedOpenCallsAreStopped(t *testing.T) {
 	if line := lineWith(t, view, "Ran 1 command"); !strings.Contains(line, "⚙") || !strings.Contains(line, "■") {
 		t.Errorf("line %q", line)
 	}
-	header := strings.SplitN(view, "\n", 2)[0]
+	header := strings.TrimSpace(strings.SplitN(view, "\n", 2)[0])
 	if !strings.HasPrefix(header, "work · main") || !strings.HasSuffix(header, "turn 4 · idle") || strings.Contains(header, "haiku") {
 		t.Errorf("header %q", header)
 	}
@@ -492,16 +562,16 @@ func TestHeaderStates(t *testing.T) {
 		domain.TurnStarted{Index: 2},
 		domain.ThinkingStreamed{Text: "hm"},
 	)
-	header := strings.SplitN(plainView(chatModel), "\n", 2)[0]
+	header := strings.TrimSpace(strings.SplitN(plainView(chatModel), "\n", 2)[0])
 	if !strings.Contains(header, "work · main · haiku-5-5") || !strings.Contains(header, "turn 2 · ") || !strings.HasSuffix(header, "thinking") {
 		t.Errorf("header %q", header)
 	}
 	chatModel = apply(chatModel, domain.PermissionAsked{Request: domain.PermissionRequested{RequestID: "p", Tool: "Bash"}})
 	view := plainView(chatModel)
-	if header := strings.SplitN(view, "\n", 2)[0]; !strings.HasSuffix(header, "waiting for permission") {
+	if header := strings.TrimSpace(strings.SplitN(view, "\n", 2)[0]); !strings.HasSuffix(header, "waiting for permission") {
 		t.Errorf("header %q", header)
 	}
-	if status := lineWith(t, view, "y allow · n deny · esc interrupt"); strings.Contains(status, "enter send") {
+	if status := lineWith(t, view, "y allow · n deny · ctrl+c interrupt"); strings.Contains(status, "enter send") {
 		t.Errorf("status %q", status)
 	}
 	if width := lipgloss.Width(strings.SplitN(chatModel.View().Content, "\n", 2)[0]); width != 80 {
@@ -524,7 +594,7 @@ func TestToolsShowByKindNotName(t *testing.T) {
 		}}},
 	)
 	lineWith(t, plainView(chatModel), "Ran 1 command, edited 1 file, 1 call to docs")
-	chatModel, _ = press(t, chatModel, ctrlO)
+	chatModel, _ = press(t, chatModel, command("tooluse"))
 	assertContains(t, detailOf(t, chatModel, "s1"), "shell · running", "$ make test")
 	assertContains(t, detailOf(t, chatModel, "s2"), "a.go", "- a", "+ b")
 	assertContains(t, detailOf(t, chatModel, "s3"), "docs · lookup")

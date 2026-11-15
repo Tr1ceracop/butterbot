@@ -26,12 +26,19 @@ const (
 	// padding across, border plus the blank line above it down.
 	inputFrameWidth  = 4
 	inputFrameHeight = 3
+
+	inputPlaceholder = "Message the agent…"
 )
 
 var (
 	statusStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
 	statusBusyStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
-	headerStyle     = lipgloss.NewStyle().Bold(true)
+	// The top bar, header and agent tabs, sits on a band of its own; every
+	// part of it sets the band's background, as a style's reset ends it.
+	barStyle        = lipgloss.NewStyle().Background(lipgloss.Color("8"))
+	barTextStyle    = barStyle.Foreground(lipgloss.Color("15"))
+	barDimStyle     = barStyle.Foreground(lipgloss.Color("7"))
+	barBusyStyle    = barStyle.Foreground(lipgloss.Color("6"))
 	promptStyle     = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3")).Padding(0, 1)
 	inputBoxStyle   = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
 	chatMarginStyle = lipgloss.NewStyle().Padding(0, chatMargin)
@@ -74,7 +81,6 @@ type model struct {
 	awaitingTurn bool
 	stopped      bool
 	stopErr      error
-	quitArmed    bool
 	// confirmingQuit asks whether to quit while a turn or background tasks
 	// run; killOnQuit is the yes during a turn.
 	confirmingQuit bool
@@ -94,19 +100,30 @@ type model struct {
 	diffs        map[diffKey]*loadedDiff
 	commented    map[lineMark]bool
 	commentInput textarea.Model
-	// shiftEnterDistinct is set once the terminal confirms key
-	// disambiguation; without it shift+enter may arrive as a plain enter.
-	shiftEnterDistinct bool
+	// agent is the agent whose view the window shows, "" for the main one.
+	agent string
+	// agentOffsets keeps each view's scroll position while another shows.
+	agentOffsets map[string]int
+	agentsView   agentsView
+	agentFilter  agentFilter
+
+	// The editor in focus, the input or the comment editor, is in normal
+	// mode unless inserting. scrolling is normal mode's k gone past the
+	// input's top into the chat. pendingKey is the first key of "dd"/"gg".
+	inserting  bool
+	scrolling  bool
+	pendingKey string
+	command    commandLine
 }
 
 func newModel(ctx context.Context, chat port.ChatSession, options Options) model {
 	input := textarea.New()
-	input.Placeholder = "Message the agent…"
+	input.Placeholder = inputPlaceholder
 	input.ShowLineNumbers = false
 	input.Prompt = ""
 	input.CharLimit = 0
 	input.SetHeight(inputHeight)
-	input.KeyMap.InsertNewline = newlineBinding()
+	input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("enter"))
 	inputStyles := input.Styles()
 	inputStyles.Focused.CursorLine = lipgloss.NewStyle()
 	input.SetStyles(inputStyles)
@@ -177,9 +194,6 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			chatModel.notice = "host view: " + msg.err.Error()
 		}
 		return chatModel, nil
-	case tea.KeyboardEnhancementsMsg:
-		chatModel.shiftEnterDistinct = msg.SupportsKeyDisambiguation()
-		return chatModel, nil
 	case tea.WindowSizeMsg:
 		chatModel.width, chatModel.height = msg.Width, msg.Height
 		chatModel.layout(true)
@@ -239,6 +253,8 @@ func (chatModel *model) startSpinner() tea.Cmd {
 	return chatModel.spinner.Tick
 }
 
+// handleKey routes a key by mode: the quit question, the command line,
+// the editor in insert mode, the :agents list, the pane, then normal mode.
 func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	keystroke := msg.String()
 	chatModel.notice = ""
@@ -252,98 +268,127 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return chatModel, nil
 	}
-	if keystroke != "ctrl+c" {
-		chatModel.quitArmed = false
-	}
-	switch keystroke {
-	case "ctrl+c":
-		if chatModel.input.Value() != "" {
-			chatModel.input.Reset()
-			return chatModel, nil
-		}
-		if chatModel.stopped {
-			return chatModel, tea.Quit
-		}
-		if chatModel.quitArmed {
-			chatModel.quitArmed = false
-			if chatModel.busy || len(chatModel.runningTasks) > 0 {
-				chatModel.confirmingQuit = true
-				return chatModel, nil
-			}
-			return chatModel, tea.Quit
-		}
-		chatModel.quitArmed = true
+	if keystroke == "ctrl+c" {
+		chatModel.interruptOrClear()
 		return chatModel, nil
 	}
-	if keystroke == "alt+m" {
-		chatModel.mouse = !chatModel.mouse
+	if chatModel.command.active {
+		cmd := chatModel.handleCommandKey(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	}
+	if chatModel.diffPane.review.composing && chatModel.paneHasKeys() {
+		cmd := chatModel.handleCommentKey(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	}
+	if chatModel.inserting {
+		if keystroke == "esc" {
+			chatModel.inserting = false
+			chatModel.layout(false)
+			return chatModel, nil
+		}
+		var cmd tea.Cmd
+		chatModel.input, cmd = chatModel.input.Update(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	}
+	if keystroke == ":" {
+		chatModel.openCommandLine()
+		chatModel.layout(false)
+		return chatModel, nil
+	}
+	if chatModel.agentsView.open {
+		chatModel.handleAgentsListKey(keystroke)
+		chatModel.layout(false)
 		return chatModel, nil
 	}
 	if chatModel.paneHasKeys() {
 		return chatModel.handlePaneKey(msg)
 	}
-	switch keystroke {
-	case "ctrl+o", "ctrl+d":
-		tab := toolsTab
-		if keystroke == "ctrl+d" {
-			tab = changesTab
-		}
-		chatModel.openPane(tab)
-		if tab == changesTab && !chatModel.diffPane.review.active() {
-			chatModel.diffPane.scope = changesScope{latest: true}
-		}
-		chatModel.layout(true)
+	if len(chatModel.permissions) > 0 && (keystroke == "y" || keystroke == "n") {
+		request := chatModel.permissions[0]
+		chatModel.permissions = chatModel.permissions[1:]
+		decision := domain.PermissionDecision{Allow: keystroke == "y"}
+		chatModel.report(chatModel.chat.AnswerPermission(chatModel.ctx, request.RequestID, decision))
+		chatModel.layout(false)
 		return chatModel, nil
+	}
+	cmd := chatModel.handleNormalKey(keystroke)
+	chatModel.layout(false)
+	return chatModel, cmd
+}
+
+// interruptOrClear stops what runs, else empties the input; quitting is :q.
+func (chatModel *model) interruptOrClear() {
+	switch {
+	case chatModel.interruptible():
+		chatModel.awaitingTurn = false
+		chatModel.report(chatModel.chat.Interrupt(chatModel.ctx))
+		chatModel.notice = "interrupted"
+	case chatModel.input.Value() != "":
+		chatModel.input.Reset()
+	default:
+		chatModel.notice = "nothing to interrupt; :q quits"
+	}
+}
+
+// handleNormalKey edits the input like vim's normal mode and sends it on
+// enter. j and k move through the input; above its first line k scrolls
+// the chat, and j hands back to the input once the chat is at its end.
+func (chatModel *model) handleNormalKey(keystroke string) tea.Cmd {
+	scrolling := chatModel.scrolling
+	chatModel.scrolling = false
+	switch keystroke {
+	case "enter":
+		chatModel.send()
+		return nil
 	case "tab":
 		if chatModel.pane.open {
 			chatModel.pane.focused = true
-			chatModel.layout(false)
 		}
-		return chatModel, nil
-	case "esc":
-		if chatModel.interruptible() {
-			chatModel.awaitingTurn = false
-			chatModel.report(chatModel.chat.Interrupt(chatModel.ctx))
-		}
-		return chatModel, nil
+		return nil
 	case "pgup":
 		chatModel.viewport.PageUp()
-		return chatModel, nil
+		return nil
 	case "pgdown":
 		chatModel.viewport.PageDown()
-		return chatModel, nil
+		return nil
 	case "ctrl+home":
 		chatModel.viewport.GotoTop()
-		return chatModel, nil
+		return nil
 	case "ctrl+end":
 		chatModel.viewport.GotoBottom()
-		return chatModel, nil
-	}
-	if len(chatModel.permissions) > 0 {
-		switch keystroke {
-		case "y", "n":
-			request := chatModel.permissions[0]
-			chatModel.permissions = chatModel.permissions[1:]
-			decision := domain.PermissionDecision{Allow: keystroke == "y"}
-			chatModel.report(chatModel.chat.AnswerPermission(chatModel.ctx, request.RequestID, decision))
-			chatModel.layout(false)
+		return nil
+	case "k", "up":
+		if scrolling || atFirstRow(&chatModel.input) {
+			chatModel.viewport.ScrollUp(1)
+			chatModel.scrolling = true
+			return nil
 		}
-		return chatModel, nil
-	}
-	if keystroke == "enter" {
-		text := strings.TrimSpace(chatModel.input.Value())
-		if text == "" || chatModel.stopped {
-			return chatModel, nil
+	case "j", "down":
+		if scrolling {
+			chatModel.scrolling = !chatModel.viewport.AtBottom()
+			chatModel.viewport.ScrollDown(1)
+			return nil
 		}
-		err := chatModel.chat.Send(chatModel.ctx, text)
-		chatModel.awaitingTurn = chatModel.awaitingTurn || err == nil
-		chatModel.report(err)
-		chatModel.input.Reset()
-		return chatModel, nil
 	}
-	var cmd tea.Cmd
-	chatModel.input, cmd = chatModel.input.Update(msg)
-	return chatModel, cmd
+	_, insert := editNormal(&chatModel.input, &chatModel.pendingKey, keystroke)
+	if insert {
+		chatModel.inserting = true
+	}
+	return nil
+}
+
+func (chatModel *model) send() {
+	text := strings.TrimSpace(chatModel.input.Value())
+	if text == "" || chatModel.stopped {
+		return
+	}
+	err := chatModel.chat.Send(chatModel.ctx, text)
+	chatModel.awaitingTurn = chatModel.awaitingTurn || err == nil
+	chatModel.report(err)
+	chatModel.input.Reset()
 }
 
 func (chatModel *model) apply(update domain.ChatUpdate) {
@@ -413,8 +458,8 @@ func (chatModel *model) layout(resized bool) {
 	transcriptHeight := chatModel.bodyHeight() - inputHeight - inputFrameHeight - chatModel.promptHeight()
 	chatModel.viewport.SetWidth(chatWidth)
 	chatModel.viewport.SetHeight(max(transcriptHeight, 1))
-	content, itemStarts := chatModel.transcript.render(chatWidth, chatModel.spinner.View(), chatModel.markedItem())
-	if chatModel.streaming != "" {
+	content, itemStarts := chatModel.transcript.render(chatModel.agent, chatWidth, chatModel.spinner.View(), chatModel.markedItem())
+	if chatModel.streaming != "" && chatModel.agent == "" {
 		if chatModel.transcript.endsSpaced() {
 			content += "\n"
 		}
@@ -448,13 +493,17 @@ func (chatModel model) markedItem() int {
 		return -1
 	}
 	if call := chatModel.selectedCall(); call != nil {
-		return call.itemIndex
+		return call.itemIn(chatModel.agent)
 	}
 	return -1
 }
 
 func (chatModel model) View() tea.View {
-	parts := []string{chatModel.headerView(), chatModel.bodyView(), chatModel.statusView()}
+	parts := []string{chatModel.headerView()}
+	if chatModel.command.active {
+		parts = append(parts, chatModel.commandLineView())
+	}
+	parts = append(parts, chatModel.bodyView(), chatModel.statusView())
 	view := tea.NewView(strings.Join(parts, "\n"))
 	view.AltScreen = true
 	view.WindowTitle = "butterbot " + chatModel.name
@@ -478,6 +527,9 @@ func (chatModel model) bodyView() string {
 		return strings.Join(fitBlock(chatModel.detailWindow(call, width, height), width, height), "\n")
 	case chatModel.split():
 		chatLines := fitBlock(strings.Split(chatModel.chatView(), "\n"), chatModel.chatWidth(), height)
+		if chatModel.agentsView.open {
+			chatLines = chatModel.agentsListLines(chatModel.chatWidth(), height)
+		}
 		paneLines := chatModel.paneView(chatModel.paneWidth(), height)
 		separator := dimStyle.Render("│")
 		for index := range chatLines {
@@ -486,6 +538,8 @@ func (chatModel model) bodyView() string {
 		return strings.Join(chatLines, "\n")
 	case chatModel.paneHasKeys():
 		return strings.Join(chatModel.paneView(width, height), "\n")
+	case chatModel.agentsView.open:
+		return strings.Join(chatModel.agentsListLines(width, height), "\n")
 	}
 	return chatModel.chatView()
 }
@@ -509,17 +563,28 @@ func (chatModel model) headerView() string {
 	if chatModel.agentModel != "" {
 		left += " · " + chatModel.agentModel
 	}
-	state := chatModel.state()
-	if chatModel.busy && !chatModel.stopped {
-		state = chatModel.spinner.View() + " " + state
+	if chatModel.agent != "" {
+		left += " · agent " + chatModel.transcript.agentHandles()[chatModel.agent]
+	}
+	turn := " "
+	if running := chatModel.transcript.runningAgents(); running > 0 {
+		turn = fmt.Sprintf(" %d %s running ·", running, plural(running, "agent", "agents")) + turn
 	}
 	if chatModel.turn > 0 {
-		state = fmt.Sprintf("turn %d · %s", chatModel.turn, state)
+		turn += fmt.Sprintf("turn %d · ", chatModel.turn)
 	}
-	right := " " + state
-	left = truncate(left, max(chatModel.width-lipgloss.Width(right)-1, 10))
-	gap := max(chatModel.width-lipgloss.Width(left)-lipgloss.Width(right), 1)
-	return headerStyle.Render(left) + strings.Repeat(" ", gap) + statusStyle.Render(right)
+	spinnerFrame := ""
+	if chatModel.busy && !chatModel.stopped {
+		spinnerFrame = ansiStrip(chatModel.spinner.View()) + " "
+	}
+	state := chatModel.state()
+	rightText := barDimStyle.Render(turn) + barBusyStyle.Render(spinnerFrame) + barDimStyle.Render(state)
+	rightWidth := lipgloss.Width(turn + spinnerFrame + state)
+	room := chatModel.width - 2*chatMargin
+	left = truncate(left, max(room-rightWidth-1, 10))
+	gap := max(room-lipgloss.Width(left)-rightWidth, 1)
+	margin := barStyle.Render(strings.Repeat(" ", chatMargin))
+	return margin + barTextStyle.Bold(true).Render(left) + barStyle.Render(strings.Repeat(" ", gap)) + rightText + margin
 }
 
 func (chatModel model) state() string {
@@ -539,49 +604,44 @@ func (chatModel model) state() string {
 // statusView lists the keys that do something right now, for the part
 // that has focus.
 func (chatModel model) statusView() string {
+	margin := strings.Repeat(" ", chatMargin)
+	if chatModel.confirmingQuit {
+		return margin + statusBusyStyle.Render(chatModel.quitQuestion())
+	}
+	width := max(chatModel.width-2*chatMargin, 1)
 	var keys []string
 	switch {
-	case chatModel.confirmingQuit:
-		return statusBusyStyle.Render(chatModel.quitQuestion())
-	case chatModel.quitArmed:
-		return statusBusyStyle.Render("ctrl+c again to quit")
+	case chatModel.command.active:
+		keys = []string{"tab complete", "enter run", "esc cancel"}
+	case chatModel.inserting && !chatModel.diffPane.review.composing:
+		keys = []string{"esc normal mode", "enter newline"}
+	case chatModel.agentsView.open:
+		keys = []string{"j/k select", "enter open", "x remove inactive", "a all", "esc back"}
+		if chatModel.agentFilter.showAll {
+			keys[3] = "a active"
+		}
 	case chatModel.paneHasKeys():
 		keys = chatModel.paneKeys()
 	case chatModel.stopped:
-		keys = []string{"ctrl+c quit"}
+		keys = []string{":q quit"}
 	case len(chatModel.permissions) > 0:
 		keys = []string{"y allow", "n deny"}
 		if chatModel.canInterrupt() {
-			keys = append(keys, "esc interrupt")
+			keys = append(keys, "ctrl+c interrupt")
 		}
 	default:
-		keys = []string{"enter send", chatModel.newlineHint()}
+		keys = []string{"i insert", "enter send", ": command"}
 		if chatModel.interruptible() {
-			keys = append(keys, "esc interrupt")
+			keys = append(keys, "ctrl+c interrupt")
 		}
 		if chatModel.pane.open {
 			keys = append(keys, "tab pane")
-		} else {
-			keys = append(keys, "ctrl+o tools", "ctrl+d changes")
-		}
-		if chatModel.input.Value() != "" {
-			keys = append(keys, "ctrl+c clear")
-		}
-	}
-	if !chatModel.paneHasKeys() {
-		if !chatModel.viewport.AtTop() {
-			keys = append(keys, "pgup/pgdown scroll")
 		}
 		if !chatModel.viewport.AtBottom() {
-			keys = append(keys, "ctrl+end newest")
+			keys = append(keys, "j newest")
 		}
 	}
-	if chatModel.mouse {
-		keys = append(keys, "alt+m select text")
-	} else {
-		keys = append(keys, "alt+m mouse on")
-	}
-	left := statusStyle.Render(strings.Join(keys, " · "))
+	left := chatModel.modeBadge() + " " + statusStyle.Render(strings.Join(keys, " · "))
 	if chatModel.notice != "" {
 		left = statusBusyStyle.Render(chatModel.notice) + statusStyle.Render(" · ") + left
 	}
@@ -596,28 +656,12 @@ func (chatModel model) statusView() string {
 		rightParts = append(rightParts, statusStyle.Render(shortID(chatModel.sessionID)))
 	}
 	if len(rightParts) == 0 {
-		return ansi.Truncate(left, chatModel.width, "…")
+		return margin + ansi.Truncate(left, width, "…")
 	}
 	right := strings.Join(rightParts, statusStyle.Render(" · "))
-	left = ansi.Truncate(left, max(chatModel.width-lipgloss.Width(right)-1, 1), "…")
-	gap := max(chatModel.width-lipgloss.Width(left)-lipgloss.Width(right), 1)
-	return left + strings.Repeat(" ", gap) + right
-}
-
-// newlineBinding lists fallbacks for shift+enter: without key disambiguation
-// (e.g. tmux without extended-keys) the terminal sends it as a plain enter.
-func newlineBinding() key.Binding {
-	return key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
-}
-
-// newlineHint names shift+enter only once the terminal answered the Kitty
-// keyboard query; one that doesn't may still distinguish it via
-// modifyOtherKeys, but ctrl+j works everywhere.
-func (chatModel model) newlineHint() string {
-	if chatModel.shiftEnterDistinct {
-		return "shift+enter newline"
-	}
-	return "ctrl+j newline"
+	left = ansi.Truncate(left, max(width-lipgloss.Width(right)-1, 1), "…")
+	gap := max(width-lipgloss.Width(left)-lipgloss.Width(right), 1)
+	return margin + left + strings.Repeat(" ", gap) + right + margin
 }
 
 func (chatModel model) quitQuestion() string {
@@ -645,6 +689,9 @@ func (chatModel model) paneKeys() []string {
 		return append(keys, "esc back")
 	}
 	keys := []string{"j/k select", "enter full screen"}
+	if call != nil && call.isSubagent() {
+		keys[1] = "enter open agent"
+	}
 	if call != nil {
 		if call.isSubagent() && len(call.subagentCalls) > 0 {
 			keys = append(keys, "l/h expand/collapse")

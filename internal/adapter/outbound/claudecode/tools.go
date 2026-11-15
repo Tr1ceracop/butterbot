@@ -49,7 +49,8 @@ func DescribeTool(toolName string, input map[string]any) domain.ToolAction {
 		}
 	case "Edit":
 		action.Path = text("file_path")
-		action.Change = &domain.ProposedChange{Edits: []domain.TextEdit{{Old: text("old_string"), New: text("new_string")}}}
+		replaceAll, _ := input["replace_all"].(bool)
+		action.Change = &domain.ProposedChange{Edits: []domain.TextEdit{{Old: text("old_string"), New: text("new_string"), ReplaceAll: replaceAll}}}
 	case "MultiEdit":
 		action.Path = text("file_path")
 		if edits := multiEdits(input["edits"]); len(edits) > 0 {
@@ -100,7 +101,8 @@ func multiEdits(raw any) []domain.TextEdit {
 		edit, _ := rawEdit.(map[string]any)
 		oldText, _ := edit["old_string"].(string)
 		newText, _ := edit["new_string"].(string)
-		edits = append(edits, domain.TextEdit{Old: oldText, New: newText})
+		replaceAll, _ := edit["replace_all"].(bool)
+		edits = append(edits, domain.TextEdit{Old: oldText, New: newText, ReplaceAll: replaceAll})
 	}
 	return edits
 }

@@ -1397,3 +1397,70 @@ func TestTurnOfUnknownOriginRecordedWithAnUntakenMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+type fakeFiles map[string]string
+
+func (files fakeFiles) ReadFile(_ context.Context, path string) ([]byte, error) {
+	content, known := files[path]
+	if !known {
+		return nil, errors.New("no such file")
+	}
+	return []byte(content), nil
+}
+
+func TestEditsWithoutPatchAreLocatedInTheFile(t *testing.T) {
+	fixture := newFixture()
+	fixture.service.dependencies.Files = fakeFiles{"/work/api/notes.txt": "alpha\nBETA\n", "/outside/notes.txt": "BETA\n"}
+	ctx := context.Background()
+	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chat.Send(ctx, "work"); err != nil {
+		t.Fatal(err)
+	}
+	expectSent(t, fixture.agent, "work")
+	takeUp(fixture.agent)
+	expectUpdates(t, chat, domain.EntryAdded{Entry: domain.UserText{Text: "work", At: testTime}}, domain.TurnStarted{Index: 1})
+
+	editAction := func(path, newText string) domain.ToolAction {
+		return domain.ToolAction{Kind: domain.ToolEdit, Path: path, Change: &domain.ProposedChange{Edits: []domain.TextEdit{{Old: "beta", New: newText}}}}
+	}
+	calls := []struct {
+		id     string
+		action domain.ToolAction
+		result domain.ToolResult
+	}{
+		{"located", editAction("/work/api/notes.txt", "BETA"), domain.ToolResult{}},
+		{"missing", editAction("/work/api/notes.txt", "DELTA"), domain.ToolResult{}},
+		{"outside", editAction("/outside/notes.txt", "BETA"), domain.ToolResult{}},
+		{"failed", editAction("/work/api/notes.txt", "BETA"), domain.ToolResult{IsError: true}},
+		{"written", domain.ToolAction{Kind: domain.ToolWrite, Path: "/work/api/new.txt", Change: &domain.ProposedChange{Content: "one\n"}}, domain.ToolResult{}},
+	}
+	edits := map[string]*domain.FileEdit{}
+	for _, call := range calls {
+		fixture.agent.events <- domain.ToolUse{ID: call.id, Name: "Edit", Action: call.action, ParentToolUseID: "agent"}
+		result := call.result
+		result.ToolUseID, result.ParentToolUseID = call.id, "agent"
+		fixture.agent.events <- result
+		nextUpdate(t, chat)
+		finished := nextUpdate(t, chat).(domain.EntryAdded).Entry.(domain.ToolFinished)
+		edits[call.id] = finished.Edit
+	}
+	if located := edits["located"]; located == nil || len(located.Hunks) != 1 || located.Hunks[0].Lines[1].Text != "beta" {
+		t.Errorf("located %+v", located)
+	}
+	for _, id := range []string{"missing", "outside", "failed"} {
+		if edits[id] != nil {
+			t.Errorf("%s located as %+v", id, edits[id])
+		}
+	}
+	if written := edits["written"]; written == nil || !written.Created || written.Hunks[0].Lines[0].Text != "one" {
+		t.Errorf("written %+v", written)
+	}
+	fixture.agent.events <- domain.TurnEnded{}
+	nextUpdate(t, chat)
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}

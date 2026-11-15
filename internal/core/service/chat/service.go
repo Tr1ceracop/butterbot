@@ -18,6 +18,9 @@ type Dependencies struct {
 	Snapshots     port.SnapshotStore
 	Conversations port.ConversationStore
 	DiffRenderer  port.DiffRenderer
+	// Files locates edits the agent reports without a patch; nil leaves
+	// them unlocated.
+	Files port.FileSource
 	// Now defaults to time.Now.
 	Now func() time.Time
 	// CloseGrace is how long Close waits for an interrupted turn to end

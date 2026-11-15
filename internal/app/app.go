@@ -11,6 +11,7 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/claudecode"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/fsstate"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/git"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/localfs"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/localprocess"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/service/chat"
@@ -78,5 +79,6 @@ func newChat(layout fsstate.Layout, launcher port.AgentLauncher) *chat.Service {
 		// Logs without tool actions predate the agent port; Claude Code wrote them.
 		Conversations: fsstate.NewConversationStore(layout.SessionsDir(), claudecode.DescribeTool),
 		DiffRenderer:  git.NewDiffRenderer(layout.SnapshotsDir()),
+		Files:         localfs.FileSource{},
 	})
 }

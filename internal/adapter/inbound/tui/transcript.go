@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -38,6 +39,9 @@ const (
 	turnItem
 	betweenItem
 	warningItem
+	// agentHeaderItem opens a subagent's view: what it is, how it runs, and
+	// its report once done.
+	agentHeaderItem
 )
 
 type item struct {
@@ -47,6 +51,8 @@ type item struct {
 	group    *toolGroup
 	turn     domain.Turn
 	between  domain.ChangesBetweenTurns
+	// agent is the subagent call an agentHeaderItem describes.
+	agent *toolCall
 
 	// rendered caches the item at renderedWidth; zero width means stale.
 	// Copies of the model share it through the items slice, which is safe
@@ -54,13 +60,22 @@ type item struct {
 	rendered       string
 	renderedWidth  int
 	renderedMarked bool
+	// renderedState is what an agent header showed, so it is drawn again
+	// only when that changes.
+	renderedState string
 }
 
 // transcript is the chat as shown: entries from the log and warnings, with
 // tool calls folded into groups and subagent calls into the call that
-// started them.
+// started them. Each subagent has a view of its own, holding its replies
+// and calls.
 type transcript struct {
+	// items is the main agent's view.
 	items []item
+	// agentItems holds each subagent's view by the call that started it;
+	// agentOrder lists those calls as they came.
+	agentItems map[string][]item
+	agentOrder []string
 	// calls finds a call's group by its id, for results and subagent calls.
 	calls map[string]*toolCall
 	// tasks holds each task's last state by its id; taskOfCall finds a
@@ -80,6 +95,8 @@ func (transcript *transcript) add(entry domain.ChatEntry) {
 	case domain.AgentReply:
 		if entry.ParentToolUseID == "" {
 			transcript.items = append(transcript.items, item{kind: replyItem, text: entry.Text})
+		} else if _, known := transcript.agentItems[entry.ParentToolUseID]; known {
+			transcript.agentItems[entry.ParentToolUseID] = append(transcript.agentItems[entry.ParentToolUseID], item{kind: replyItem, text: entry.Text})
 		}
 	case domain.ToolCalled:
 		transcript.addCall(entry)
@@ -124,9 +141,9 @@ func (transcript *transcript) taskStartedBy(callID string) *domain.Task {
 	return transcript.tasks[taskID]
 }
 
-// addCall puts a call into the group the transcript ends with, or a new
-// one; a subagent's call goes to the call that started the subagent and
-// is dropped when that call is unknown.
+// addCall puts a call into the group its view ends with, or a new one; a
+// subagent's call also folds into the call that started the subagent, in
+// every view that shows that call, and is dropped when that call is unknown.
 func (transcript *transcript) addCall(called domain.ToolCalled) {
 	if transcript.calls == nil {
 		transcript.calls = map[string]*toolCall{}
@@ -138,23 +155,73 @@ func (transcript *transcript) addCall(called domain.ToolCalled) {
 			return
 		}
 		call.itemIndex = parent.itemIndex
-		parent.subagentCalls = append(parent.subagentCalls, call)
-	} else {
-		last := len(transcript.items) - 1
-		if last < 0 || transcript.items[last].kind != groupItem {
-			transcript.items = append(transcript.items, item{kind: groupItem, group: &toolGroup{}})
-			last++
+		call.agentItem = maps.Clone(parent.agentItem)
+		if call.agentItem == nil {
+			call.agentItem = map[string]int{}
 		}
-		call.itemIndex = last
-		group := transcript.items[last].group
-		group.calls = append(group.calls, call)
+		parent.subagentCalls = append(parent.subagentCalls, call)
+		view := transcript.agentItems[parent.called.ID]
+		view, call.agentItem[parent.called.ID] = appendToGroup(view, call)
+		transcript.agentItems[parent.called.ID] = view
+	} else {
+		transcript.items, call.itemIndex = appendToGroup(transcript.items, call)
 	}
 	transcript.calls[called.ID] = call
+	if call.isSubagent() {
+		transcript.openView(call)
+	}
 	transcript.invalidate(call)
+}
+
+// appendToGroup adds the call to the group the items end with, or a new one.
+func appendToGroup(items []item, call *toolCall) ([]item, int) {
+	last := len(items) - 1
+	if last < 0 || items[last].kind != groupItem {
+		items = append(items, item{kind: groupItem, group: &toolGroup{}})
+		last++
+	}
+	group := items[last].group
+	group.calls = append(group.calls, call)
+	return items, last
+}
+
+// openView starts a subagent's view with its header and the prompt it got.
+func (transcript *transcript) openView(call *toolCall) {
+	if transcript.agentItems == nil {
+		transcript.agentItems = map[string][]item{}
+	}
+	view := []item{{kind: agentHeaderItem, agent: call}}
+	if prompt := call.subagentCall().Prompt; strings.TrimSpace(prompt) != "" {
+		view = append(view, item{kind: userItem, text: prompt})
+	}
+	transcript.agentItems[call.called.ID] = view
+	transcript.agentOrder = append(transcript.agentOrder, call.called.ID)
+}
+
+// viewItems is the view of the agent a call started, the main agent's for "".
+func (transcript *transcript) viewItems(agentID string) []item {
+	if agentID == "" {
+		return transcript.items
+	}
+	return transcript.agentItems[agentID]
+}
+
+// itemIn is the item that shows the call in an agent's view, -1 for none.
+func (call *toolCall) itemIn(agentID string) int {
+	if agentID == "" {
+		return call.itemIndex
+	}
+	if index, shown := call.agentItem[agentID]; shown {
+		return index
+	}
+	return -1
 }
 
 func (transcript *transcript) invalidate(call *toolCall) {
 	transcript.items[call.itemIndex].renderedWidth = 0
+	for agentID, index := range call.agentItem {
+		transcript.agentItems[agentID][index].renderedWidth = 0
+	}
 }
 
 // stopOpenCalls marks calls without a result as interrupted when their
@@ -216,36 +283,43 @@ func (transcript *transcript) warn(text string) {
 // spaced items stand apart: a blank line above and below.
 func (kind itemKind) spaced() bool {
 	switch kind {
-	case userItem, commentsItem, groupItem, turnItem:
+	case userItem, commentsItem, groupItem, turnItem, agentHeaderItem:
 		return true
 	}
 	return false
 }
 
-// endsSpaced tells whether text following the transcript needs a blank line.
+// endsSpaced tells whether text following the main view needs a blank line.
 func (transcript *transcript) endsSpaced() bool {
 	last := len(transcript.items) - 1
 	return last >= 0 && transcript.items[last].kind.spaced()
 }
 
-// render reuses cached items, except groups with running calls, which
-// show the spinner's current frame. The group at markedItem is the one the
-// Tools tab shows. itemStarts holds each item's first line, then the line
-// count; a blank line between items counts to the one above it.
-func (transcript *transcript) render(width int, spinnerFrame string, markedItem int) (string, []int) {
-	blocks := make([]string, 0, len(transcript.items))
-	itemStarts := make([]int, 0, len(transcript.items)+1)
+// render draws an agent's view, the main agent's for "". It reuses cached
+// items, except groups with running calls, which show the spinner's
+// current frame. The group at markedItem is the one the Tools tab shows.
+// itemStarts holds each item's first line, then the line count; a blank
+// line between items counts to the one above it.
+func (transcript *transcript) render(agentID string, width int, spinnerFrame string, markedItem int) (string, []int) {
+	items := transcript.viewItems(agentID)
+	blocks := make([]string, 0, len(items))
+	itemStarts := make([]int, 0, len(items)+1)
 	line := 0
-	for index := range transcript.items {
-		cached := &transcript.items[index]
+	for index := range items {
+		cached := &items[index]
 		animated := cached.kind == groupItem && cached.group.running()
 		marked := index == markedItem
-		if cached.renderedWidth != width || width <= 0 || animated || cached.renderedMarked != marked {
+		state := ""
+		if cached.kind == agentHeaderItem {
+			state = transcript.headerState(cached.agent, spinnerFrame)
+		}
+		if cached.renderedWidth != width || width <= 0 || animated || cached.renderedMarked != marked || cached.renderedState != state {
 			cached.rendered = transcript.renderItem(*cached, width, spinnerFrame, marked)
 			cached.renderedWidth = width
 			cached.renderedMarked = marked
+			cached.renderedState = state
 		}
-		if index > 0 && (cached.kind.spaced() || transcript.items[index-1].kind.spaced()) {
+		if index > 0 && (cached.kind.spaced() || items[index-1].kind.spaced()) {
 			blocks = append(blocks, "")
 			line++
 		}
@@ -280,6 +354,8 @@ func (transcript *transcript) renderItem(item item, width int, spinnerFrame stri
 		return renderBetweenSeparator(item.between, width)
 	case warningItem:
 		return warningStyle.Render(wrap.Render("! " + item.text))
+	case agentHeaderItem:
+		return transcript.renderAgentHeader(item.agent, width, spinnerFrame)
 	}
 	return ""
 }

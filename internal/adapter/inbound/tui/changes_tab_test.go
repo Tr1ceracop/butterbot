@@ -15,8 +15,6 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
 
-var ctrlD = tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl}
-
 func (chat *fakeChat) RenderDiff(_ context.Context, scope port.DiffScope, target port.DiffTarget) ([]domain.RenderedDiff, error) {
 	if scope.BetweenTurns {
 		chat.betweenRequests = append(chat.betweenRequests, scope.Turn)
@@ -156,7 +154,7 @@ func TestChangesTabListsFilesAndDiff(t *testing.T) {
 	chat := changesChat()
 	chat.diffs[2][0].Fallback = "diff filter \"delta\" turned 9 lines into 8"
 	chatModel := resized(newTestModel(chat), 160, 40)
-	chatModel, cmd := press(t, chatModel, ctrlD)
+	chatModel, cmd := press(t, chatModel, command("changes"))
 	if !strings.Contains(plainView(chatModel), "loading…") {
 		t.Errorf("no loading state:\n%s", plainView(chatModel))
 	}
@@ -200,7 +198,7 @@ func TestChangesTabListsFilesAndDiff(t *testing.T) {
 
 func TestChangesScopeKeys(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD)
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
 	chatModel = pressAndRun(t, chatModel, letter('t'))
 	if bar := lineWith(t, plainView(chatModel), "[Changes]"); !strings.Contains(bar, "branch") {
 		t.Errorf("tab bar %q", bar)
@@ -229,7 +227,7 @@ func TestChangesScopeKeys(t *testing.T) {
 
 func TestChangesEmptyStates(t *testing.T) {
 	chat := &fakeChat{}
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD)
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
 	assertContains(t, plainView(chatModel), "No turns yet. t shows the branch.", "no turns")
 	chatModel = pressAndRun(t, chatModel, letter('t'))
 	assertContains(t, plainView(chatModel), "No changes on the branch.")
@@ -250,7 +248,7 @@ func TestChangesEmptyStates(t *testing.T) {
 
 func TestTurnRecordedRefreshesTheTab(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD)
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
 	turn3 := domain.Turn{Index: 3, Before: domain.SnapshotSet{"api": "a2"}, After: domain.SnapshotSet{"api": "a3"}}
 	chat.turns = append(chat.turns, turn3)
 	chat.diffs[3] = []domain.RenderedDiff{renderedOf("a3", zTs)}
@@ -278,7 +276,7 @@ func TestTurnRecordedRefreshesTheTab(t *testing.T) {
 
 func TestCommentOnSelectedLines(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD, enterKey)
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), enterKey)
 	if !chatModel.diffPane.linesFocused || chatModel.shownRows()[chatModel.diffPane.cursor].Plain != "-old" {
 		t.Fatalf("cursor not on the first change: %+v", chatModel.diffPane)
 	}
@@ -296,7 +294,7 @@ func TestCommentOnSelectedLines(t *testing.T) {
 	}
 	chatModel = pressAndRun(t, chatModel, letter('c'))
 	view := plainView(chatModel)
-	assertContains(t, view, "comment on api/x.go:2-3", "enter send")
+	assertContains(t, view, "comment on api/x.go:2-3", "INSERT", "esc normal")
 	chatModel = typeText(t, chatModel, "explain these lines")
 	if chatModel.input.Value() != "" {
 		t.Error("the comment went to the chat input")
@@ -328,13 +326,18 @@ func TestCommentOnSelectedLines(t *testing.T) {
 
 func TestCommentEdgeCases(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD, enterKey)
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), enterKey)
 	chatModel = pressAndRun(t, chatModel, letter('G'), letter('k'), letter('k'))
 	if row := chatModel.shownRows()[chatModel.diffPane.cursor]; row.Kind != domain.RowHunkHeader {
 		t.Fatalf("cursor on %+v", row)
 	}
 	chatModel = pressAndRun(t, chatModel, letter('c'))
 	assertContains(t, plainView(chatModel), "comment on api/x.go:11-12")
+	chatModel = pressAndRun(t, chatModel, escKey)
+	if !chatModel.diffPane.review.composing || chatModel.inserting {
+		t.Errorf("esc in insert mode leaves the editor: %+v", chatModel.diffPane.review)
+	}
+	assertContains(t, lineWith(t, plainView(chatModel), "NORMAL"), "i insert", "enter send", "esc cancel")
 	chatModel = pressAndRun(t, chatModel, escKey)
 	if chatModel.diffPane.review.composing || !chatModel.diffPane.review.selecting {
 		t.Errorf("esc in the editor: %+v", chatModel.diffPane.review)
@@ -357,36 +360,30 @@ func TestCommentEdgeCases(t *testing.T) {
 	}
 }
 
-func TestNewlineKeysInsertANewlineInTheComment(t *testing.T) {
-	for name, newlineKey := range newlineKeys {
-		t.Run(name, func(t *testing.T) {
-			chat := changesChat()
-			chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD, enterKey, letter('c'))
-			assertContains(t, lineWith(t, plainView(chatModel), "enter send"), "ctrl+j newline", "esc cancel")
-			chatModel = typeText(t, chatModel, "first")
-			chatModel = pressAndRun(t, chatModel, newlineKey)
-			chatModel = typeText(t, chatModel, "second")
-			if len(chat.reviews) != 0 || !chatModel.diffPane.review.composing {
-				t.Fatalf("%s sent %+v", newlineKey, chat.reviews)
-			}
-			pressAndRun(t, chatModel, enterKey)
-			if len(chat.reviews) != 1 || chat.reviews[0][0].Body != "first\nsecond" {
-				t.Errorf("reviews %+v", chat.reviews)
-			}
-		})
+func TestEnterInTheCommentsInsertModeIsANewline(t *testing.T) {
+	chat := changesChat()
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), enterKey, letter('c'))
+	assertContains(t, lineWith(t, plainView(chatModel), "INSERT"), "enter newline")
+	chatModel, _ = press(t, chatModel, letter('a'), enterKey, letter('b'))
+	if len(chat.reviews) != 0 || !chatModel.diffPane.review.composing {
+		t.Fatalf("enter sent %+v", chat.reviews)
+	}
+	pressAndRun(t, chatModel, escKey, enterKey)
+	if len(chat.reviews) != 1 || chat.reviews[0][0].Body != "a\nb" {
+		t.Errorf("reviews %+v", chat.reviews)
 	}
 }
 
 func TestCommentedLinesFromHistoryAreMarked(t *testing.T) {
 	chat := changesChat()
 	chat.history = []domain.ChatEntry{domain.UserComments{Comments: []domain.ReviewComment{{Repo: "api", Path: "y.go", Excerpt: []domain.DiffLine{addedLine(1, "hello")}}}}}
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD, letter('j'))
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('j'))
 	assertContains(t, plainView(chatModel), "●+hello")
 }
 
 func TestHostView(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD, letter('D'))
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('D'))
 	if fmt.Sprint(chat.hostViews) != "[2 api/x.go false]" || !strings.Contains(chatModel.notice, "[exec]") {
 		t.Errorf("host views %v, notice %q", chat.hostViews, chatModel.notice)
 	}
@@ -421,7 +418,7 @@ func TestLineSpan(t *testing.T) {
 }
 
 func TestCommentEditorOpensFramedBelowTheSelection(t *testing.T) {
-	chatModel := pressAndRun(t, resized(newTestModel(changesChat()), 160, 40), ctrlD, enterKey, letter('v'), letter('j'), letter('c'))
+	chatModel := pressAndRun(t, resized(newTestModel(changesChat()), 160, 40), command("changes"), enterKey, letter('v'), letter('j'), letter('c'))
 	chatModel = typeText(t, chatModel, "why two lines?")
 	lines := strings.Split(plainView(chatModel), "\n")
 	selectionEnd := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "+new") })
@@ -452,7 +449,7 @@ func TestCommentEditorStaysInViewWhileScrolling(t *testing.T) {
 	long := domain.FileDiff{Repo: "api", NewPath: "long.go", Status: domain.FileAdded, Hunks: []domain.Hunk{{NewStart: 1, NewLines: 50, Lines: addedLines}}}
 	chat := &fakeChat{turns: []domain.Turn{turn1}, diffs: map[int][]domain.RenderedDiff{1: {renderedOf("a1", long)}}}
 	chatModel := resized(newTestModel(chat), 160, 30)
-	chatModel = pressAndRun(t, chatModel, ctrlD, enterKey, letter('G'), letter('v'), letter('k'), letter('k'), letter('c'))
+	chatModel = pressAndRun(t, chatModel, command("changes"), enterKey, letter('G'), letter('v'), letter('k'), letter('k'), letter('c'))
 	cursor := chatModel.diffPane.cursor
 	column, row := cellOf(t, chatModel, "+line 48", 0)
 	for range 20 {
@@ -463,7 +460,7 @@ func TestCommentEditorStaysInViewWhileScrolling(t *testing.T) {
 	}
 	assertContains(t, plainView(chatModel), "+line 50", "comment on api/long.go:48-50", "╰")
 
-	chatModel = pressAndRun(t, chatModel, escKey, escKey, letter('g'), letter('v'), letter('j'), letter('j'), letter('c'))
+	chatModel = pressAndRun(t, chatModel, escKey, escKey, escKey, letter('g'), letter('v'), letter('j'), letter('j'), letter('c'))
 	for range 20 {
 		chatModel = wheelAt(t, chatModel, column, row, tea.MouseWheelDown)
 	}

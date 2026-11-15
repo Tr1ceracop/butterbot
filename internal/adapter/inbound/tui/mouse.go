@@ -14,6 +14,7 @@ const (
 	inputArea
 	paneArea
 	fullDetailArea
+	agentsArea
 )
 
 // pointer is a screen cell resolved to the part drawn there; column and
@@ -24,9 +25,10 @@ type pointer struct {
 	row    int
 }
 
-// pointerAt follows bodyView's layout; the body starts below the header.
+// pointerAt follows View's layout: the header, the command line while one
+// is typed, the body and the status bar.
 func (chatModel model) pointerAt(column, row int) pointer {
-	bodyRow := row - 1
+	bodyRow := row - 1 - chatModel.commandLineHeight()
 	if bodyRow < 0 || bodyRow >= chatModel.bodyHeight() {
 		return pointer{}
 	}
@@ -50,6 +52,8 @@ func (chatModel model) pointerAt(column, row int) pointer {
 
 func (chatModel model) chatPointer(column, bodyRow int) pointer {
 	switch {
+	case chatModel.agentsView.open:
+		return pointer{area: agentsArea, column: column, row: bodyRow}
 	case bodyRow < chatModel.viewport.Height():
 		return pointer{area: transcriptArea, column: column, row: bodyRow}
 	case bodyRow >= chatModel.viewport.Height()+chatModel.promptHeight():
@@ -114,6 +118,9 @@ func (chatModel *model) click(column, row int) {
 	chatModel.notice = ""
 	target := chatModel.pointerAt(column, row)
 	switch target.area {
+	case agentsArea:
+		chatModel.clickAgentRow(target.row)
+		chatModel.layout(false)
 	case transcriptArea:
 		chatModel.clickItem(chatModel.itemAt(target.row))
 	case inputArea:
@@ -134,8 +141,15 @@ func (chatModel *model) clickItem(itemIndex int) {
 	if itemIndex < 0 {
 		return
 	}
-	clicked := chatModel.transcript.items[itemIndex]
+	items := chatModel.transcript.viewItems(chatModel.agent)
+	if itemIndex >= len(items) {
+		return
+	}
+	clicked := items[itemIndex]
 	switch clicked.kind {
+	case agentHeaderItem:
+		chatModel.backToParent()
+		return
 	case groupItem:
 		if len(clicked.group.calls) == 0 {
 			return
@@ -214,8 +228,7 @@ func (chatModel *model) clickFileRow(listRow int) {
 	if rowIndex >= len(rows) || rows[rowIndex].fileIndex < 0 {
 		return
 	}
-	file := loaded.diffs[rows[rowIndex].diffIndex].Files[rows[rowIndex].fileIndex]
-	chatModel.diffPane.selectedRepo, chatModel.diffPane.selectedPath = file.Repo, file.Path()
+	chatModel.diffPane.selectRow(loaded, rows, rowIndex)
 	chatModel.diffPane.linesFocused = false
 }
 

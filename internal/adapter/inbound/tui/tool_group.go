@@ -32,7 +32,10 @@ type toolCall struct {
 	task *domain.Task
 	// subagentCalls are the calls of the subagent this call started.
 	subagentCalls []*toolCall
-	itemIndex     int
+	// itemIndex is the main view's item showing the call, folded into the
+	// subagent call that made it; agentItem the same for subagents' views.
+	itemIndex int
+	agentItem map[string]int
 }
 
 // status follows the call's task once the call returned: the task goes on.

@@ -13,7 +13,6 @@ import (
 )
 
 var (
-	ctrlO       = tea.KeyPressMsg{Code: 'o', Mod: tea.ModCtrl}
 	tabKey      = tea.KeyPressMsg{Code: tea.KeyTab}
 	shiftTabKey = tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
 	pgDownKey   = tea.KeyPressMsg{Code: tea.KeyPgDown}
@@ -69,10 +68,10 @@ func sessionModel(chat *fakeChat, width int) model {
 
 func TestPaneIsHiddenUntilCtrlO(t *testing.T) {
 	chatModel := sessionModel(&fakeChat{}, 160)
-	if view := plainView(chatModel); strings.Contains(view, "[Tools]") || !strings.Contains(view, "ctrl+o tools") {
+	if view := plainView(chatModel); strings.Contains(view, "[Tools]") || !strings.Contains(view, ": command") {
 		t.Fatalf("pane shown or not offered:\n%s", view)
 	}
-	chatModel, _ = press(t, chatModel, ctrlO)
+	chatModel, _ = press(t, chatModel, command("tooluse"))
 	view := plainView(chatModel)
 	if !chatModel.pane.open || !chatModel.pane.focused || chatModel.chatWidth() != 80 {
 		t.Fatalf("pane %+v, chat width %d", chatModel.pane, chatModel.chatWidth())
@@ -93,7 +92,7 @@ func TestPaneIsHiddenUntilCtrlO(t *testing.T) {
 }
 
 func TestNarrowPaneCoversTheChatWhileFocused(t *testing.T) {
-	chatModel, _ := press(t, sessionModel(&fakeChat{}, 110), ctrlO)
+	chatModel, _ := press(t, sessionModel(&fakeChat{}, 110), command("tooluse"))
 	view := plainView(chatModel)
 	if !strings.HasPrefix(lineWith(t, view, "[Tools]"), "[Tools]") || strings.Contains(view, "second answer") {
 		t.Fatalf("no overlay:\n%s", view)
@@ -115,7 +114,7 @@ func TestNarrowPaneCoversTheChatWhileFocused(t *testing.T) {
 
 func TestFocusKeys(t *testing.T) {
 	chat := &fakeChat{}
-	chatModel, _ := press(t, sessionModel(chat, 160), ctrlO)
+	chatModel, _ := press(t, sessionModel(chat, 160), command("tooluse"))
 
 	chatModel, _ = press(t, chatModel, tabKey)
 	if chatModel.pane.tab != changesTab || !strings.Contains(plainView(chatModel), "[Changes]") {
@@ -126,8 +125,8 @@ func TestFocusKeys(t *testing.T) {
 		t.Error("tab does not switch back")
 	}
 
-	chatModel = typeText(t, chatModel, "jk")
-	if chatModel.input.Value() != "" {
+	chatModel, _ = press(t, chatModel, letter('i'), letter('j'), letter('k'))
+	if chatModel.input.Value() != "" || chatModel.inserting {
 		t.Error("keys for the pane reached the input")
 	}
 	chatModel, _ = press(t, chatModel, shiftTabKey)
@@ -135,13 +134,17 @@ func TestFocusKeys(t *testing.T) {
 	if chatModel.pane.focused || chatModel.input.Value() != "jk" || !chatModel.pane.open {
 		t.Errorf("shift+tab: pane %+v, input %q", chatModel.pane, chatModel.input.Value())
 	}
-	if status := lineWith(t, plainView(chatModel), "enter send"); !strings.Contains(status, "esc interrupt") || !strings.Contains(status, "tab pane") {
+	if status := lineWith(t, plainView(chatModel), "enter send"); !strings.Contains(status, "ctrl+c interrupt") || !strings.Contains(status, "tab pane") {
 		t.Errorf("status %q", status)
 	}
 
 	chatModel, _ = press(t, chatModel, escKey)
-	if chat.interrupts != 1 || !chatModel.pane.open {
+	if chat.interrupts != 0 || !chatModel.pane.open {
 		t.Errorf("esc with input focus: %d interrupts, pane %+v", chat.interrupts, chatModel.pane)
+	}
+	chatModel, _ = press(t, chatModel, ctrlC)
+	if chat.interrupts != 1 || !chatModel.pane.open {
+		t.Errorf("ctrl+c with input focus: %d interrupts, pane %+v", chat.interrupts, chatModel.pane)
 	}
 	chatModel, _ = press(t, chatModel, tabKey, escKey)
 	if chat.interrupts != 1 || chatModel.pane.open || chatModel.pane.focused {
@@ -154,7 +157,7 @@ func TestFocusKeys(t *testing.T) {
 }
 
 func TestToolListGroupsCallsUnderTurns(t *testing.T) {
-	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), ctrlO)
+	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), command("tooluse"))
 	rows, _ := chatModel.selection()
 	var listed []string
 	for _, row := range rows {
@@ -175,7 +178,7 @@ func TestToolListGroupsCallsUnderTurns(t *testing.T) {
 }
 
 func TestToolListFollowsTheNewestCallUntilSelected(t *testing.T) {
-	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), ctrlO)
+	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), command("tooluse"))
 	if call := chatModel.selectedCall(); call.called.ID != "w1" {
 		t.Fatalf("selected %s", call.called.ID)
 	}
@@ -195,7 +198,7 @@ func TestToolListFollowsTheNewestCallUntilSelected(t *testing.T) {
 	if call := chatModel.selectedCall(); call.called.ID != "r1" {
 		t.Errorf("k skips headers to the first call: %s", call.called.ID)
 	}
-	chatModel, _ = press(t, chatModel, shiftTabKey, ctrlO)
+	chatModel, _ = press(t, chatModel, shiftTabKey, command("tooluse"))
 	if call := chatModel.selectedCall(); call.called.ID != "b3" {
 		t.Errorf("ctrl+o does not follow again: %s", call.called.ID)
 	}
@@ -207,7 +210,7 @@ func TestChatMarksTheGroupOfTheSelectedCall(t *testing.T) {
 	if strings.Contains(view, "◂") || strings.Count(view, "▸") != 3 {
 		t.Fatalf("marks before opening:\n%s", view)
 	}
-	chatModel, _ = press(t, chatModel, ctrlO)
+	chatModel, _ = press(t, chatModel, command("tooluse"))
 	if line := lineWith(t, plainView(chatModel), "Ran 1 subagent"); !strings.Contains(line, "◂") {
 		t.Errorf("newest group not marked: %q", line)
 	}
@@ -222,14 +225,14 @@ func TestChatMarksTheGroupOfTheSelectedCall(t *testing.T) {
 }
 
 func TestSubagentRowsExpandAndCollapse(t *testing.T) {
-	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), ctrlO, letter('k'))
+	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), command("tooluse"), letter('k'))
 	if strings.Contains(plainView(chatModel), "    ✓ Grep") {
 		t.Fatal("subagent expanded by default")
 	}
-	chatModel, _ = press(t, chatModel, enterKey)
+	chatModel, _ = press(t, chatModel, letter('l'))
 	view := plainView(chatModel)
 	if chatModel.pane.fullscreen || !strings.Contains(view, "    ✓ Grep") || !strings.Contains(view, "▾ ✓ Agent") {
-		t.Fatalf("enter does not expand:\n%s", view)
+		t.Fatalf("l does not expand:\n%s", view)
 	}
 	chatModel, _ = press(t, chatModel, letter('j'), letter('j'))
 	if call := chatModel.selectedCall(); call.called.ID != "s2" {
@@ -241,7 +244,17 @@ func TestSubagentRowsExpandAndCollapse(t *testing.T) {
 	}
 	chatModel, _ = press(t, chatModel, letter('l'))
 	if !chatModel.pane.expanded["a1"] {
-		t.Error("l does not expand")
+		t.Error("l expands no more")
+	}
+}
+
+func TestEnterOnAnAgentRowOpensItsTab(t *testing.T) {
+	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), command("tooluse"), letter('k'), enterKey)
+	if chatModel.agent != "a1" || chatModel.pane.fullscreen {
+		t.Fatalf("agent %q, fullscreen %v", chatModel.agent, chatModel.pane.fullscreen)
+	}
+	if call := chatModel.selectedCall(); call == nil || call.called.ID != "s2" {
+		t.Errorf("tools of the agent: %+v", call)
 	}
 }
 
@@ -281,7 +294,7 @@ func TestBashDetail(t *testing.T) {
 }
 
 func TestCopyBashCommand(t *testing.T) {
-	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), ctrlO, letter('k'), letter('k'))
+	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), command("tooluse"), letter('k'), letter('k'))
 	chatModel, cmd := press(t, chatModel, letter('y'))
 	if cmd == nil || !reflect.DeepEqual(cmd(), tea.SetClipboard("go test ./...\ngo vet ./...")()) {
 		t.Fatal("y does not copy the command")
@@ -303,7 +316,7 @@ func TestEditDetailGoesThroughTheDiffFilter(t *testing.T) {
 		{Kind: domain.RowLine, Plain: "-old", Colored: "\x1b[31m-old" + strings.Repeat("x", 200) + "\x1b[0K\x1b[0m"},
 		{Kind: domain.RowLine, Plain: "+new", Colored: "\x1b[32m+new\x1b[0m"},
 	}}}
-	chatModel, cmd := press(t, sessionModel(chat, 160), ctrlO, letter('k'), letter('k'), letter('k'))
+	chatModel, cmd := press(t, sessionModel(chat, 160), command("tooluse"), letter('k'), letter('k'), letter('k'))
 	if call := chatModel.selectedCall(); call.called.ID != "e1" || cmd == nil {
 		t.Fatalf("selected %s, cmd %v", call.called.ID, cmd)
 	}
@@ -336,7 +349,7 @@ func TestEditDetailGoesThroughTheDiffFilter(t *testing.T) {
 
 func TestDeniedWriteShowsReasonAndChange(t *testing.T) {
 	chat := &fakeChat{}
-	chatModel, cmd := press(t, sessionModel(chat, 160), ctrlO)
+	chatModel, cmd := press(t, sessionModel(chat, 160), command("tooluse"))
 	detail := detailOf(t, chatModel, "w1")
 	assertContains(t, detail, "⊘ Write · denied", "new.txt", "⊘ denied\nThe user doesn't want to proceed", "+ hi")
 	if strings.Contains(detail, "error") {
@@ -390,7 +403,7 @@ func TestFullScreenDetailAndScrolling(t *testing.T) {
 		called("b1", "Bash", map[string]any{"command": "seq 100"}),
 		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "b1", Command: &domain.CommandOutput{Stdout: strings.Repeat("line\n", 99) + "last"}}},
 	)
-	chatModel, _ = press(t, chatModel, ctrlO, enterKey)
+	chatModel, _ = press(t, chatModel, command("tooluse"), enterKey)
 	view := plainView(chatModel)
 	if !chatModel.pane.fullscreen || strings.Contains(view, "[Tools]") || !strings.HasPrefix(lineWith(t, view, "$ seq 100"), "$ seq 100") {
 		t.Fatalf("not full screen:\n%s", view)

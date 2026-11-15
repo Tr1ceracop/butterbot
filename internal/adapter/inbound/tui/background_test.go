@@ -71,7 +71,7 @@ func betweenChat() *fakeChat {
 
 func TestChangesTabStepsThroughBetweenTurns(t *testing.T) {
 	chat := betweenChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD)
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
 	chatModel = pressAndRun(t, chatModel, letter('['))
 	view := plainView(chatModel)
 	if bar := lineWith(t, view, "[Changes]"); !strings.Contains(bar, "between turns 1 and 2") {
@@ -117,7 +117,7 @@ func TestQuittingWithBackgroundTasksAsks(t *testing.T) {
 	yesKey := tea.KeyPressMsg{Code: 'y', Text: "y"}
 	agents := []domain.Task{{ID: "t1", Kind: domain.TaskSubagent, Status: domain.TaskRunning}, {ID: "t2", Kind: domain.TaskSubagent, Status: domain.TaskRunning}}
 	chatModel := apply(newTestModel(&fakeChat{}), domain.TasksChanged{Running: agents})
-	chatModel, cmd := press(t, chatModel, ctrlC, ctrlC)
+	chatModel, cmd := press(t, chatModel, command("q"))
 	if cmd != nil || !strings.Contains(plainView(chatModel), "2 background agents running. Quit and stop them? y/n") {
 		t.Fatalf("no confirmation:\n%s", plainView(chatModel))
 	}
@@ -130,11 +130,11 @@ func TestQuittingWithBackgroundTasksAsks(t *testing.T) {
 	}
 
 	mixed := apply(newTestModel(&fakeChat{}), domain.TasksChanged{Running: []domain.Task{{ID: "t3", Kind: domain.TaskCommand, Status: domain.TaskRunning}}})
-	mixed, _ = press(t, mixed, ctrlC, ctrlC)
+	mixed, _ = press(t, mixed, command("q"))
 	assertContains(t, plainView(mixed), "1 background task running. Quit and stop it? y/n")
 
 	ended := apply(newTestModel(&fakeChat{}), domain.TasksChanged{Running: agents}, domain.TasksChanged{})
-	_, cmd = press(t, ended, ctrlC, ctrlC)
+	_, cmd = press(t, ended, command("q"))
 	if cmd == nil {
 		t.Error("asked although no task runs")
 	}
@@ -264,22 +264,22 @@ func TestTasksAreKeyedByID(t *testing.T) {
 	}
 }
 
-func TestEscapeInterruptsBackgroundTasksAndPendingMessages(t *testing.T) {
+func TestCtrlCInterruptsBackgroundTasksAndPendingMessages(t *testing.T) {
 	chat := &fakeChat{}
 	chatModel := apply(newTestModel(chat), domain.TasksChanged{Running: []domain.Task{{ID: "t1", Kind: domain.TaskSubagent, Status: domain.TaskRunning}}})
-	assertContains(t, plainView(chatModel), "esc interrupt")
-	chatModel, _ = press(t, chatModel, escKey)
+	assertContains(t, plainView(chatModel), "ctrl+c interrupt")
+	chatModel, _ = press(t, chatModel, ctrlC)
 	if chat.interrupts != 1 {
 		t.Errorf("interrupts %d with tasks running", chat.interrupts)
 	}
 
 	chatModel = apply(chatModel, domain.TasksChanged{})
 	chatModel = typeText(t, chatModel, "go on")
-	chatModel, _ = press(t, chatModel, enterKey, escKey)
+	chatModel, _ = press(t, chatModel, enterKey, ctrlC)
 	if chat.interrupts != 2 {
 		t.Errorf("interrupts %d after sending", chat.interrupts)
 	}
-	chatModel, _ = press(t, chatModel, escKey)
+	chatModel, _ = press(t, chatModel, ctrlC)
 	if chat.interrupts != 2 {
 		t.Errorf("interrupts %d: the interrupt dropped the message", chat.interrupts)
 	}
@@ -287,8 +287,8 @@ func TestEscapeInterruptsBackgroundTasksAndPendingMessages(t *testing.T) {
 	chatModel = typeText(t, chatModel, "again")
 	chatModel, _ = press(t, chatModel, enterKey)
 	chatModel = apply(chatModel, domain.TurnStarted{Index: 1}, recorded(domain.Turn{Index: 1}))
-	press(t, chatModel, escKey)
-	if chat.interrupts != 2 {
-		t.Errorf("interrupts %d while idle", chat.interrupts)
+	chatModel, _ = press(t, chatModel, ctrlC)
+	if chat.interrupts != 2 || !strings.Contains(chatModel.notice, ":q quits") {
+		t.Errorf("interrupts %d while idle, notice %q", chat.interrupts, chatModel.notice)
 	}
 }

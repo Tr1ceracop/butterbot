@@ -59,8 +59,9 @@ func (chatModel model) paneWidth() int {
 	return chatModel.width
 }
 
+// bodyHeight leaves out the header, the command line and the status bar.
 func (chatModel model) bodyHeight() int {
-	return max(chatModel.height-2, 1)
+	return max(chatModel.height-2-chatModel.commandLineHeight(), 1)
 }
 
 // paneHasKeys tells whether keys go to the pane: it has focus and is on screen.
@@ -78,7 +79,7 @@ func (chatModel *model) openPane(tab paneTab) {
 
 // selection lists the Tools tab's rows and the selected one, -1 for none.
 func (chatModel model) selection() ([]toolRow, int) {
-	rows := chatModel.transcript.toolRows(chatModel.pane.expanded)
+	rows := chatModel.transcript.toolRows(chatModel.agent, chatModel.pane.expanded)
 	if call, known := chatModel.transcript.calls[chatModel.pane.selectedID]; known {
 		if index := rowOf(rows, call, call.called.ParentToolUseID); index >= 0 {
 			return rows, index
@@ -210,8 +211,8 @@ func (chatModel *model) handleToolsKey(keystroke string) tea.Cmd {
 	case "k", "up":
 		chatModel.pane.selectedID = rows[stepRow(rows, index, -1)].call.called.ID
 	case "enter":
-		if expandable && !chatModel.pane.expanded[call.called.ID] && !chatModel.pane.fullscreen {
-			chatModel.expand(call, true)
+		if call.isSubagent() && !chatModel.pane.fullscreen {
+			chatModel.openAgent(call.called.ID)
 		} else {
 			chatModel.pane.fullscreen = true
 		}

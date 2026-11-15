@@ -124,36 +124,68 @@ The redirect lost the original path. …    │  ✓ Edit   auth/login.go       
 j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes · shift+tab input · esc close
 ```
 
-- **Header:** workspace · branch · model; right: turn and state (idle, working,
-  thinking, waiting for permission, stopped).
+- **Header:** workspace · branch · model, and the agent shown if not the main
+  one; right: subagents running, turn and state (idle, working, thinking,
+  waiting for permission, stopped).
 - **Chat:** your messages (`›`), the agent's replies (Markdown once complete),
   review comments as cards, warnings (`!`), and a permission box above the input
   (Bash command, Edit/Write as a diff; `y`/`n`).
 - **Tool groups:** consecutive tool calls form one `⚙` line. Marks: `✗` failed,
   `⊘` denied, `■` interrupted. A subagent's own calls stay out of the chat.
+- **Agents:** `:agents` lists the main agent and the active subagents (and
+  the one shown), nested under the one that started it, with status, run time
+  and calls; `enter` opens one. `a` toggles between active and all agents; `x`
+  removes an inactive agent from the list until it runs again.
+  `:agent <name>` opens one directly (`:agent main` goes back). An agent's
+  view shows its replies, calls and report in the chat, its calls in Tools,
+  and in Changes its own edits (located in the file; `?` where the place was
+  not found) and commands that may have changed files. Messages and review
+  comments always go to the main agent; a comment on a subagent's edit names
+  the subagent.
 - **Right pane:** hidden by default. **Tools** lists every call by turn, with the
   selected call's detail below (command and output, edits as diffs, a
   subagent's calls and report). **Changes** lists changed files by repo with the
   selected file's diff below, for one turn (`turn 3 of 5`) or the branch.
 
-To review: `ctrl+d`, move into the diff, `v` to start a selection, `j`/`k` to
-extend it, `c` to comment, `enter` sends it; commented lines get `●`.
+To review: `:changes`, move into the diff, `v` to start a selection, `j`/`k`
+to extend it, `c` to comment (the editor opens in insert mode), `esc` then
+`enter` sends it; commented lines get `●`.
+
+## Modes
+
+butterbot starts in **normal** mode, like vim. The status bar shows the mode.
+
+- **Normal:** `enter` sends the input. `i` `a` `I` `A` `o` `O` start
+  inserting; `h` `l` `w` `b` `0` `$` move; `x` `dd` `D` delete; `gg` `G` go to
+  the first / last line. `j`/`k` move through the input; `k` on its first line
+  scrolls the chat up (**scroll**), and `j` at the chat's end goes back into
+  the input.
+- **Insert:** typing goes to the input; `enter` is a newline; `esc` returns to
+  normal mode.
+- **Command:** `:` opens a command line below the header. `tab` / `shift+tab`
+  cycle through completions, shown grey as you type; `enter` runs the command,
+  `esc` drops it.
+
+| Command | |
+|---------|---|
+| `:agents` | list the agents |
+| `:agent <name>` | show an agent's view; `main` for the main agent |
+| `:tooluse` / `:changes` | open the pane on Tools / Changes |
+| `:mouse on` / `:mouse off` | mouse mode |
+| `:q` / `:quit` | quit; asks first while a turn or background tasks run |
 
 ## Keys
 
-| Key | Input focused | Pane focused |
+| Key | Input focused (normal mode) | Pane focused |
 |-----|---------------|--------------|
-| `enter` | send | Tools: detail full screen; Changes: into the diff |
-| `shift+enter`, `alt+enter`, `ctrl+j` | newline | newline in the comment editor |
-| `esc` | interrupt the running turn | one step back, then close the pane |
-| `ctrl+o` / `ctrl+d` | open the pane on Tools / Changes | — |
+| `enter` | send | Tools: detail full screen, or open a subagent's view; Changes: into the diff |
+| `esc` | — (insert mode: back to normal) | one step back, then close the pane |
+| `ctrl+c` | interrupt the turn and background tasks; else clear the input | same |
 | `tab` | focus the pane, if open | switch tab |
 | `shift+tab` | — | focus the input (the pane stays open) |
 | `pgup` / `pgdown` | scroll the chat | scroll the detail / diff |
 | `ctrl+home` / `ctrl+end` | chat top / newest | — |
 | `y` / `n` | answer a permission prompt | — |
-| `alt+m` | toggle mouse mode | same |
-| `ctrl+c` | clear the input; twice quits | same |
 
 Tools tab: `j`/`k` select a call, `l`/`h` expand / collapse a subagent, `y`
 copies a Bash command (OSC 52).
@@ -176,5 +208,6 @@ Changes tab:
 does the same side by side (delta only).
 
 Mouse mode is on by default: clicks on a `⚙` or turn line open the pane there,
-clicks in the pane select tabs, calls, files and lines, and the wheel scrolls.
-`alt+m` turns it off, so the terminal's text selection works.
+clicks in the pane select tabs, calls, files and lines, clicks in `:agents`
+open an agent, a click on a subagent's header leads back, and the wheel
+scrolls. `:mouse off` turns it off, so the terminal's text selection works.

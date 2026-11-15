@@ -1,8 +1,10 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
+	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -29,6 +31,8 @@ type pendingComment struct {
 	betweenTurns bool
 	snapshot     string
 	from, to     int
+	// agent is the subagent whose edits the comment is on.
+	agent string
 }
 
 // lineMark identifies a commented diff line across reloads and scopes.
@@ -66,7 +70,7 @@ func newCommentInput() textarea.Model {
 	input.Prompt = ""
 	input.CharLimit = 0
 	input.SetHeight(inputHeight)
-	input.KeyMap.InsertNewline = newlineBinding()
+	input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("enter"))
 	inputStyles := input.Styles()
 	inputStyles.Focused.CursorLine = lipgloss.NewStyle()
 	input.SetStyles(inputStyles)
@@ -97,6 +101,9 @@ func (chatModel *model) toggleSelection() {
 // endSelection drops selection and comment, and catches up on a branch
 // reload it held back.
 func (chatModel *model) endSelection() {
+	if chatModel.diffPane.review.composing {
+		chatModel.inserting = false
+	}
 	chatModel.diffPane.review = reviewState{}
 	chatModel.commentInput.Reset()
 	chatModel.commentInput.Blur()
@@ -167,14 +174,27 @@ func (chatModel *model) startComment() tea.Cmd {
 	}
 	state.linesFocused = true
 	state.review.composing = true
-	state.review.pending = pendingComment{file: file, turn: chatModel.shownTurn(), betweenTurns: chatModel.showsBetween(), snapshot: diff.Snapshot, from: first, to: last}
+	state.review.pending = pendingComment{file: file, turn: chatModel.shownTurn(), betweenTurns: chatModel.showsBetween(), snapshot: diff.Snapshot, from: first, to: last, agent: chatModel.agent}
 	chatModel.commentInput.Reset()
+	chatModel.inserting = true
 	return chatModel.commentInput.Focus()
 }
 
+// handleCommentKey edits the comment like the input: it opens in insert
+// mode; in normal mode enter sends it and esc drops it.
 func (chatModel *model) handleCommentKey(msg tea.KeyPressMsg) tea.Cmd {
 	review := &chatModel.diffPane.review
-	switch msg.String() {
+	keystroke := msg.String()
+	if chatModel.inserting {
+		if keystroke == "esc" {
+			chatModel.inserting = false
+			return nil
+		}
+		var cmd tea.Cmd
+		chatModel.commentInput, cmd = chatModel.commentInput.Update(msg)
+		return cmd
+	}
+	switch keystroke {
 	case "esc":
 		review.composing = false
 		chatModel.commentInput.Blur()
@@ -185,14 +205,23 @@ func (chatModel *model) handleCommentKey(msg tea.KeyPressMsg) tea.Cmd {
 			chatModel.sendComment(body)
 		}
 		return nil
+	case ":":
+		chatModel.openCommandLine()
+		return nil
 	}
-	var cmd tea.Cmd
-	chatModel.commentInput, cmd = chatModel.commentInput.Update(msg)
-	return cmd
+	if _, insert := editNormal(&chatModel.commentInput, &chatModel.pendingKey, keystroke); insert {
+		chatModel.inserting = true
+	}
+	return nil
 }
 
 func (chatModel *model) sendComment(body string) {
 	pending := chatModel.diffPane.review.pending
+	// Comments always go to the main agent, which has to know whose edit
+	// they are about.
+	if call := chatModel.transcript.agentCall(pending.agent); call != nil {
+		body = fmt.Sprintf("On the edit of your subagent %q: %s", agentName(call), body)
+	}
 	comment, err := domain.NewReviewComment(pending.file, pending.turn, pending.snapshot, pending.from, pending.to, body)
 	comment.BetweenTurns = pending.betweenTurns
 	if err == nil {

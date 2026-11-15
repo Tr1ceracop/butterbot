@@ -11,8 +11,6 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 )
 
-var altM = tea.KeyPressMsg{Code: 'm', Mod: tea.ModAlt}
-
 // cellOf finds the screen cell where text first shows, searching only
 // columns from fromColumn on.
 func cellOf(t *testing.T, chatModel model, text string, fromColumn int) (int, int) {
@@ -53,38 +51,23 @@ func TestMouseOnByDefault(t *testing.T) {
 	if chatModel.View().MouseMode != tea.MouseModeCellMotion || !chatModel.mouse {
 		t.Fatal("mouse off by default")
 	}
-	if status := lineWith(t, plainView(chatModel), "enter send"); !strings.Contains(status, "alt+m select text") || strings.Contains(status, "mouse off") {
+	if status := lineWith(t, plainView(chatModel), "enter send"); strings.Contains(status, "mouse off") {
 		t.Errorf("status %q", status)
 	}
 }
 
-func TestAltMTogglesMouseMode(t *testing.T) {
-	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), altM)
+func TestMouseCommandTogglesMouseMode(t *testing.T) {
+	chatModel, _ := press(t, sessionModel(&fakeChat{}, 160), command("mouse off"))
 	if chatModel.View().MouseMode != tea.MouseModeNone || chatModel.mouse {
-		t.Fatal("alt+m does not turn the mouse off")
+		t.Fatal(":mouse off does not turn the mouse off")
 	}
-	status := lineWith(t, plainView(chatModel), "enter send")
-	if !strings.Contains(status, "mouse off") || !strings.Contains(status, "alt+m mouse on") {
+	if status := lineWith(t, plainView(chatModel), "enter send"); !strings.Contains(status, "mouse off") {
 		t.Errorf("status %q", status)
 	}
-	group := "Edited 1 file"
-	if clicked := clickOn(t, chatModel, group, 0); clicked.pane.open {
-		t.Error("a click acted while the mouse is off")
+	chatModel, _ = press(t, chatModel, command("mouse on"))
+	if !chatModel.mouse {
+		t.Error(":mouse on does not turn it on")
 	}
-
-	chatModel, _ = press(t, chatModel, altM)
-	if chatModel.View().MouseMode != tea.MouseModeCellMotion {
-		t.Error("alt+m does not turn the mouse back on")
-	}
-	if strings.Contains(plainView(chatModel), "mouse off") {
-		t.Error("status still says mouse off")
-	}
-
-	chatModel, _ = press(t, chatModel, ctrlO, altM)
-	if chatModel.mouse || chatModel.View().MouseMode != tea.MouseModeNone || !chatModel.paneHasKeys() {
-		t.Errorf("alt+m with the pane focused: mouse %v, pane %+v", chatModel.mouse, chatModel.pane)
-	}
-	lineWith(t, plainView(chatModel), "mouse off")
 }
 
 func TestClickingAGroupOpensItsFirstCall(t *testing.T) {
@@ -169,7 +152,7 @@ func TestClickMapsThroughTheScrolledChat(t *testing.T) {
 
 func TestSplitLayoutClicks(t *testing.T) {
 	chatModel := sessionModel(&fakeChat{}, 160)
-	chatModel, _ = press(t, chatModel, ctrlO, shiftTabKey)
+	chatModel, _ = press(t, chatModel, command("tooluse"), shiftTabKey)
 	paneColumn := chatModel.chatWidth() + 1
 
 	chatModel = clickOn(t, chatModel, "Read 1 file", 0)
@@ -209,7 +192,7 @@ func TestWheelScrollsTheDetail(t *testing.T) {
 		called("b1", "Bash", map[string]any{"command": "seq 100"}),
 		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "b1", Command: &domain.CommandOutput{Stdout: strings.Repeat("line\n", 99) + "last"}}},
 	)
-	chatModel, _ = press(t, chatModel, ctrlO)
+	chatModel, _ = press(t, chatModel, command("tooluse"))
 	_, detailRow := cellOf(t, chatModel, "$ seq 100", 81)
 	chatModel = wheelAt(t, chatModel, 100, detailRow, tea.MouseWheelDown)
 	if chatModel.pane.detailOffset != wheelLines {
@@ -236,7 +219,7 @@ func TestNarrowOverlayClicks(t *testing.T) {
 
 func TestChangesTabClicks(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD)
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
 	paneColumn := chatModel.chatWidth() + 1
 
 	chatModel = clickOn(t, chatModel, "A y.go", paneColumn)

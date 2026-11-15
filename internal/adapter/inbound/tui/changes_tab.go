@@ -28,11 +28,14 @@ type changesScope struct {
 }
 
 // diffKey names one load of a scope's diff. A turn's diff never changes;
-// the branch's does, so its loads are told apart by generation.
+// the branch's and a subagent's do, so their loads are told apart by
+// generation.
 type diffKey struct {
 	turn       int
 	between    bool
 	generation int
+	// agent is the subagent whose own edits the tab shows.
+	agent string
 }
 
 // diffStop is a diff the tab steps through: a turn's, or the changes
@@ -63,7 +66,10 @@ type changesState struct {
 	branchStale  bool
 	selectedRepo string
 	selectedPath string
-	listOffset   int
+	// selectedIndex tells apart rows of the same file, as a subagent's
+	// edits of one file each have a row.
+	selectedIndex int
+	listOffset    int
 	// linesFocused sends j/k to the diff's cursor instead of the file list.
 	linesFocused bool
 	cursor       int
@@ -86,7 +92,7 @@ type changeRow struct {
 // there are no turns yet.
 func (chatModel model) shownTurn() int {
 	scope := chatModel.diffPane.scope
-	if scope.branch {
+	if scope.branch || chatModel.agent != "" {
 		return 0
 	}
 	if scope.latest {
@@ -102,7 +108,7 @@ func (chatModel model) shownTurn() int {
 // before the next turn.
 func (chatModel model) showsBetween() bool {
 	scope := chatModel.diffPane.scope
-	return scope.between && !scope.branch && !scope.latest
+	return scope.between && !scope.branch && !scope.latest && chatModel.agent == ""
 }
 
 func (chatModel model) shownScope() port.DiffScope {
@@ -136,6 +142,9 @@ func (chatModel model) diffStops() []diffStop {
 // diffKey is the load the tab shows; false when there is nothing to load,
 // and emptyReason then says why.
 func (chatModel model) diffKey() (diffKey, bool) {
+	if chatModel.agent != "" {
+		return diffKey{agent: chatModel.agent, generation: chatModel.agentChangeCount(chatModel.agent)}, true
+	}
 	if chatModel.diffPane.scope.branch {
 		return diffKey{generation: chatModel.diffPane.branchGeneration}, true
 	}
@@ -148,7 +157,7 @@ func (chatModel model) diffKey() (diffKey, bool) {
 
 // emptyReason explains a turn scope that has no diff to load.
 func (chatModel model) emptyReason() string {
-	if chatModel.diffPane.scope.branch {
+	if chatModel.diffPane.scope.branch || chatModel.agent != "" {
 		return ""
 	}
 	turnIndex := chatModel.shownTurn()
@@ -205,6 +214,10 @@ func (chatModel *model) requestDiff() tea.Cmd {
 		return nil
 	}
 	if _, requested := chatModel.diffs[key]; requested {
+		return nil
+	}
+	if key.agent != "" {
+		chatModel.diffs[key] = &loadedDiff{diffs: chatModel.agentDiffs(key.agent)}
 		return nil
 	}
 	chatModel.diffs[key] = &loadedDiff{pending: true}
@@ -287,6 +300,9 @@ func (chatModel *model) stepTurn(delta int) {
 }
 
 func (chatModel model) scopeLabel() string {
+	if chatModel.agent != "" {
+		return "own edits"
+	}
 	if chatModel.diffPane.scope.branch {
 		return "branch"
 	}
@@ -318,7 +334,7 @@ func changeRows(diffs []domain.RenderedDiff) []changeRow {
 // selectedRow is the selected file's row, the first file's when the
 // selected one is gone; -1 without files.
 func (state changesState) selectedRow(loaded *loadedDiff, rows []changeRow) int {
-	first := -1
+	first, firstMatch := -1, -1
 	for index, row := range rows {
 		if row.fileIndex < 0 {
 			continue
@@ -328,10 +344,23 @@ func (state changesState) selectedRow(loaded *loadedDiff, rows []changeRow) int 
 		}
 		file := loaded.diffs[row.diffIndex].Files[row.fileIndex]
 		if file.Repo == state.selectedRepo && file.Path() == state.selectedPath {
-			return index
+			if index == state.selectedIndex {
+				return index
+			}
+			if firstMatch < 0 {
+				firstMatch = index
+			}
 		}
 	}
+	if firstMatch >= 0 {
+		return firstMatch
+	}
 	return first
+}
+
+func (state *changesState) selectRow(loaded *loadedDiff, rows []changeRow, index int) {
+	file := loaded.diffs[rows[index].diffIndex].Files[rows[index].fileIndex]
+	state.selectedRepo, state.selectedPath, state.selectedIndex = file.Repo, file.Path(), index
 }
 
 // selectedFile is the file whose diff the tab shows.
@@ -400,7 +429,7 @@ func (chatModel *model) syncChanges() {
 		return
 	}
 	file := loaded.diffs[rows[index].diffIndex].Files[rows[index].fileIndex]
-	state.selectedRepo, state.selectedPath = file.Repo, file.Path()
+	state.selectRow(loaded, rows, index)
 
 	listHeight, _ := paneHeights(chatModel.bodyHeight(), len(rows))
 	top := index
@@ -413,6 +442,9 @@ func (chatModel *model) syncChanges() {
 
 	diffRows := chatModel.shownRows()
 	cursorFor := fmt.Sprintf("%s/%s@%d/%v", file.Repo, file.Path(), chatModel.shownTurn(), chatModel.showsBetween())
+	if chatModel.agent != "" {
+		cursorFor += fmt.Sprintf("@%s#%d", chatModel.agent, index)
+	}
 	if state.cursorFor != cursorFor {
 		state.cursorFor, state.cursor, state.diffOffset = cursorFor, firstChange(diffRows, file), 0
 		state.review = reviewState{}
@@ -449,8 +481,7 @@ func (chatModel *model) stepFile(delta int) {
 	}
 	for next := index + delta; next >= 0 && next < len(rows); next += delta {
 		if rows[next].fileIndex >= 0 {
-			file := loaded.diffs[rows[next].diffIndex].Files[rows[next].fileIndex]
-			chatModel.diffPane.selectedRepo, chatModel.diffPane.selectedPath = file.Repo, file.Path()
+			chatModel.diffPane.selectRow(loaded, rows, next)
 			return
 		}
 	}
@@ -475,6 +506,10 @@ func (chatModel *model) handleChangesKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	state := &chatModel.diffPane
 	if state.review.composing {
 		return chatModel.handleCommentKey(msg), true
+	}
+	if chatModel.agent != "" && slices.Contains([]string{"t", "[", "]", "D", "S"}, msg.String()) {
+		chatModel.notice = "a subagent's edits have no turns or snapshots: see the main tab"
+		return nil, true
 	}
 	switch keystroke := msg.String(); keystroke {
 	case "esc":
@@ -551,9 +586,16 @@ func (chatModel model) changesKeys() []string {
 	review := chatModel.diffPane.review
 	switch {
 	case review.composing:
-		return []string{"enter send", chatModel.newlineHint(), "esc cancel"}
+		if chatModel.inserting {
+			return []string{"esc normal", "enter newline"}
+		}
+		return []string{"i insert", "enter send", "esc cancel"}
 	case review.selecting:
 		return []string{"j/k extend", "c comment", "esc cancel"}
+	case chatModel.agent != "" && chatModel.diffPane.linesFocused:
+		return []string{"j/k line", "v select", "c comment", "pgup/pgdown scroll", "esc files"}
+	case chatModel.agent != "":
+		return []string{"j/k file", "enter lines", "tab tools", "esc close"}
 	case chatModel.diffPane.linesFocused:
 		return []string{"j/k line", "v select", "c comment", "pgup/pgdown scroll", "D host view", "S side by side", "esc files"}
 	}
@@ -574,6 +616,8 @@ func (chatModel model) changesLines(width, height int) []string {
 	case len(loaded.diffs) == 0:
 		message := "No changes on the branch."
 		switch turnIndex := chatModel.shownTurn(); {
+		case chatModel.agent != "":
+			message = "The agent changed no files so far."
 		case chatModel.showsBetween():
 			message = fmt.Sprintf("Nothing changed between turns %d and %d.", turnIndex, turnIndex+1)
 		case turnIndex > 0:
@@ -639,6 +683,9 @@ func renderChangeRow(diff domain.RenderedDiff, row changeRow, width int, selecte
 	if row.fileIndex < 0 {
 		stats := domain.StatsOf(diff.Files)
 		stat := fmt.Sprintf("%d %s +%d −%d", stats.FilesChanged, plural(stats.FilesChanged, "file", "files"), stats.LinesAdded, stats.LinesRemoved)
+		if row.repo == commandsGroup {
+			stat = fmt.Sprintf("%d %s", stats.FilesChanged, plural(stats.FilesChanged, "command", "commands"))
+		}
 		label := truncate(row.repo, max(width-lipgloss.Width(stat)-1, 4))
 		gap := max(width-lipgloss.Width(label)-lipgloss.Width(stat), 1)
 		return lipgloss.NewStyle().Bold(true).Render(label) + strings.Repeat(" ", gap) + dimStyle.Render(stat)
@@ -649,11 +696,16 @@ func renderChangeRow(diff domain.RenderedDiff, row changeRow, width int, selecte
 	if file.Binary {
 		stat = "binary"
 	}
+	if len(file.Hunks) == 1 && file.Hunks[0].Section == locationUnknown {
+		stat += " ?"
+	}
 	letter, letterStyle := "M", toolStyle
-	switch file.Status {
-	case domain.FileAdded:
+	switch {
+	case file.Repo == commandsGroup:
+		letter, letterStyle, stat = "$", warningStyle, ""
+	case file.Status == domain.FileAdded:
 		letter, letterStyle = "A", addedStyle
-	case domain.FileDeleted:
+	case file.Status == domain.FileDeleted:
 		letter, letterStyle = "D", removedStyle
 	}
 	indent := "  "

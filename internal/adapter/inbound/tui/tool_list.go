@@ -25,17 +25,20 @@ type toolRow struct {
 	depth int
 }
 
-// toolRows lists every call under the turn it belongs to; calls after the
-// last recorded turn belong to the next one. A subagent's calls follow
-// its row while it is expanded.
-func (transcript *transcript) toolRows(expanded map[string]bool) []toolRow {
+// toolRows lists every call of an agent's view under the turn it belongs
+// to; calls after the last recorded turn belong to the next one. A
+// subagent's view has no turns, so no turn headers. A subagent's calls
+// follow its row while it is expanded.
+func (transcript *transcript) toolRows(agentID string, expanded map[string]bool) []toolRow {
 	var rows []toolRow
 	var pending []*toolCall
 	flush := func(turn int) {
 		if len(pending) == 0 {
 			return
 		}
-		rows = append(rows, toolRow{turn: turn})
+		if agentID == "" {
+			rows = append(rows, toolRow{turn: turn})
+		}
 		for _, call := range pending {
 			rows = append(rows, toolRow{turn: turn, call: call})
 			if expanded[call.called.ID] {
@@ -47,7 +50,7 @@ func (transcript *transcript) toolRows(expanded map[string]bool) []toolRow {
 		pending = nil
 	}
 	lastTurn := 0
-	for _, item := range transcript.items {
+	for _, item := range transcript.viewItems(agentID) {
 		switch item.kind {
 		case groupItem:
 			pending = append(pending, item.group.calls...)

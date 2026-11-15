@@ -66,7 +66,7 @@ func TestRenderCacheFollowsWidth(t *testing.T) {
 		t.Fatalf("reply not cached at width %d: %d", contentWidth, reply.renderedWidth)
 	}
 	reply.rendered = "cached"
-	if rendered, _ := chatModel.transcript.render(contentWidth, "", -1); rendered != "cached" {
+	if rendered, _ := chatModel.transcript.render("", contentWidth, "", -1); rendered != "cached" {
 		t.Errorf("cache not used: %q", rendered)
 	}
 

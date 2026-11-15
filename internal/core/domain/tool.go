@@ -62,9 +62,11 @@ type ProposedChange struct {
 	Content string
 }
 
+// TextEdit replaces Old with New once, or every Old with ReplaceAll.
 type TextEdit struct {
-	Old string
-	New string
+	Old        string
+	New        string
+	ReplaceAll bool
 }
 
 type SubagentCall struct {
