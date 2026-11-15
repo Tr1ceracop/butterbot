@@ -76,9 +76,13 @@ func (store *SnapshotStore) record(ctx context.Context, repo domain.WorkspaceRep
 	if err := os.MkdirAll(filepath.Dir(cachedIndex), 0o755); err != nil {
 		return "", err
 	}
-	tree, workIndex, err := store.writeTree(ctx, snapshotRepo, worktreePath, cachedIndex, true)
+	nested, err := nestedWorktrees(ctx, worktreePath)
 	if err != nil {
-		tree, workIndex, err = store.writeTree(ctx, snapshotRepo, worktreePath, cachedIndex, false)
+		return "", err
+	}
+	tree, workIndex, err := store.writeTree(ctx, snapshotRepo, worktreePath, cachedIndex, nested, true)
+	if err != nil {
+		tree, workIndex, err = store.writeTree(ctx, snapshotRepo, worktreePath, cachedIndex, nested, false)
 	}
 	if err != nil {
 		return "", err
@@ -134,7 +138,9 @@ func (store *SnapshotStore) rememberSnapshot(snapshotKey string, snapshot lastSn
 
 // writeTree stages the worktree into a copy of the cached index, or into an
 // empty one when reuse is off, and returns the tree and that index file.
-func (store *SnapshotStore) writeTree(ctx context.Context, snapshotRepo, worktreePath, cachedIndex string, reuse bool) (string, string, error) {
+// It leaves out the nested worktrees, also where a cached index still holds
+// one as an embedded repo.
+func (store *SnapshotStore) writeTree(ctx context.Context, snapshotRepo, worktreePath, cachedIndex string, nested []string, reuse bool) (string, string, error) {
 	workIndex, err := os.CreateTemp(filepath.Dir(cachedIndex), "index-*")
 	if err != nil {
 		return "", "", err
@@ -158,7 +164,19 @@ func (store *SnapshotStore) writeTree(ctx context.Context, snapshotRepo, worktre
 		return "", "", err
 	}
 	env := []string{"GIT_DIR=" + snapshotRepo, "GIT_WORK_TREE=" + worktreePath, "GIT_INDEX_FILE=" + workIndexPath}
-	if _, err := gitexec.Output(ctx, worktreePath, env, "add", "--all", "--", "."); err != nil {
+	addArgs := []string{"add", "--all", "--", "."}
+	if len(nested) > 0 {
+		removeArgs := []string{"rm", "--cached", "-r", "--quiet", "--ignore-unmatch", "--"}
+		for _, path := range nested {
+			removeArgs = append(removeArgs, ":(literal)"+path)
+			addArgs = append(addArgs, ":(exclude,literal)"+path)
+		}
+		if _, err := gitexec.Output(ctx, worktreePath, env, removeArgs...); err != nil {
+			_ = os.Remove(workIndexPath)
+			return "", "", err
+		}
+	}
+	if _, err := gitexec.Output(ctx, worktreePath, env, addArgs...); err != nil {
 		_ = os.Remove(workIndexPath)
 		return "", "", err
 	}
@@ -179,6 +197,36 @@ func keepModTime(original, copied string) error {
 		return err
 	}
 	return os.Chtimes(copied, info.ModTime(), info.ModTime())
+}
+
+// nestedWorktrees lists the repo's other worktrees inside worktreePath,
+// relative to it, e.g. an agent's checkout for a subagent. Staged, each
+// would be an embedded repo: a commit id instead of its changes.
+func nestedWorktrees(ctx context.Context, worktreePath string) ([]string, error) {
+	listing, err := gitexec.Run(ctx, worktreePath, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil, err
+	}
+	root, err := filepath.EvalSymlinks(worktreePath)
+	if err != nil {
+		return nil, err
+	}
+	var nested []string
+	for line := range strings.SplitSeq(listing, "\n") {
+		path, isWorktree := strings.CutPrefix(line, "worktree ")
+		if !isWorktree {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(path); err == nil {
+			path = resolved
+		}
+		relative, err := filepath.Rel(root, path)
+		if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			continue
+		}
+		nested = append(nested, filepath.ToSlash(relative))
+	}
+	return nested, nil
 }
 
 // copyFile leaves target empty when source does not exist yet.
