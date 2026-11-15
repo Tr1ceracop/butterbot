@@ -31,12 +31,18 @@ type session struct {
 	done         chan struct{}
 	exitErr      error
 
-	mutex        sync.Mutex
-	inbox        []command
-	turns        []domain.Turn
-	betweenTurns []domain.ChangesBetweenTurns
-	permissions  map[string]domain.PermissionRequested
-	release      func() error
+	mutex         sync.Mutex
+	inbox         []command
+	turns         []domain.Turn
+	toolSnapshots *domain.ToolSnapshots
+	// runningTurn mirrors current for callers outside the pump; its Index
+	// is 0 between turns.
+	runningTurn domain.Turn
+	permissions map[string]domain.PermissionRequested
+	release     func() error
+
+	renderedMutex sync.Mutex
+	rendered      map[domain.DiffRange]domain.RenderedDiff
 
 	// Owned by the pump.
 	sessionID  string
@@ -52,25 +58,22 @@ type session struct {
 	// turnsBegun counts TurnBegan events, so a taken message knows whether
 	// a turn came in between since it was sent.
 	turnsBegun int
-	// backgroundBeforeTurn is the current turn's between-turns Background,
-	// fixed at its start.
-	backgroundBeforeTurn bool
 	// takeWait invalidates a pending take grace when it changes.
 	takeWait    int
 	nextTurn    int
 	nextComment int
 	running     map[string]runningTask
 	taskCount   int
-	// backgroundSinceTurn is set when a background task ran since the last
-	// turn ended.
-	backgroundSinceTurn bool
-	closing             bool
+	closing     bool
+	// latest is the newest snapshot of each repo the pump took.
+	latest domain.SnapshotSet
 }
 
 type toolStart struct {
 	at              time.Time
 	parentToolUseID string
 	action          domain.ToolAction
+	before          domain.SnapshotSet
 }
 
 type runningTask struct {
@@ -115,23 +118,24 @@ func startSession(dependencies Dependencies, workspace domain.Workspace, agent p
 		nextTurn = turns[len(turns)-1].Index + 1
 	}
 	session := &session{
-		dependencies: dependencies,
-		workspace:    workspace,
-		agent:        agent,
-		capabilities: capabilities,
-		history:      history,
-		updates:      make(chan domain.ChatUpdate, 64),
-		wake:         make(chan struct{}, 1),
-		done:         make(chan struct{}),
-		turns:        turns,
-		betweenTurns: betweenTurnsOf(history),
-		permissions:  map[string]domain.PermissionRequested{},
-		toolStarts:   map[string]toolStart{},
-		release:      claim.release,
-		sessionID:    claim.sessionID,
-		nextTurn:     nextTurn,
-		nextComment:  commentCount(history) + 1,
-		running:      map[string]runningTask{},
+		dependencies:  dependencies,
+		workspace:     workspace,
+		agent:         agent,
+		capabilities:  capabilities,
+		history:       history,
+		updates:       make(chan domain.ChatUpdate, 64),
+		wake:          make(chan struct{}, 1),
+		done:          make(chan struct{}),
+		turns:         turns,
+		toolSnapshots: domain.NewToolSnapshots(history),
+		rendered:      map[domain.DiffRange]domain.RenderedDiff{},
+		permissions:   map[string]domain.PermissionRequested{},
+		toolStarts:    map[string]toolStart{},
+		release:       claim.release,
+		sessionID:     claim.sessionID,
+		nextTurn:      nextTurn,
+		nextComment:   commentCount(history) + 1,
+		running:       map[string]runningTask{},
 	}
 	go session.pump()
 	return session
@@ -148,20 +152,20 @@ func (session *session) Turns() []domain.Turn {
 	return slices.Clone(session.turns)
 }
 
-func (session *session) BetweenTurns() []domain.ChangesBetweenTurns {
+func (session *session) RunningTurn() int {
 	session.mutex.Lock()
 	defer session.mutex.Unlock()
-	return slices.Clone(session.betweenTurns)
+	return session.runningTurn.Index
 }
 
-func betweenTurnsOf(history []domain.ChatEntry) []domain.ChangesBetweenTurns {
-	var records []domain.ChangesBetweenTurns
-	for _, entry := range history {
-		if record, ok := entry.(domain.ChangesBetweenTurns); ok {
-			records = append(records, record)
-		}
+// setRunningTurn mirrors current, or its absence, for callers outside the pump.
+func (session *session) setRunningTurn() {
+	session.mutex.Lock()
+	defer session.mutex.Unlock()
+	session.runningTurn = domain.Turn{}
+	if session.current != nil {
+		session.runningTurn = domain.Turn{Index: session.current.Index, Before: session.current.Before}
 	}
-	return records
 }
 
 func commentCount(history []domain.ChatEntry) int {
@@ -359,7 +363,7 @@ func (session *session) handleInbox(ctx context.Context) bool {
 // handleEvent reports whether the agent is done, ending the pump.
 func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent) bool {
 	if session.current != nil && !session.originKnown && decidesOrigin(event) {
-		session.startTurn(ctx, true)
+		session.startTurn(true)
 	}
 	switch event := event.(type) {
 	case domain.TurnBegan:
@@ -378,16 +382,27 @@ func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent
 	case domain.AgentText:
 		session.log(domain.AgentReply{Text: event.Text, ParentToolUseID: event.ParentToolUseID})
 	case domain.ToolUse:
-		startedAt := session.dependencies.Now()
-		session.toolStarts[event.ID] = toolStart{at: startedAt, parentToolUseID: event.ParentToolUseID, action: event.Action}
-		session.log(domain.ToolCalled{ID: event.ID, Name: event.Name, Input: event.Input, Action: event.Action, ParentToolUseID: event.ParentToolUseID, At: startedAt})
+		started := toolStart{at: session.dependencies.Now(), parentToolUseID: event.ParentToolUseID, action: event.Action}
+		if event.Action.Kind.ChangesFiles() {
+			started.before = session.beforeCall(ctx)
+		}
+		session.toolStarts[event.ID] = started
+		session.log(domain.ToolCalled{ID: event.ID, Name: event.Name, Input: event.Input, Action: event.Action,
+			ParentToolUseID: event.ParentToolUseID, At: started.at, Before: started.before})
 	case domain.ToolResult:
 		start := session.toolStarts[event.ToolUseID]
 		delete(session.toolStarts, event.ToolUseID)
 		if event.Edit == nil {
 			event.Edit = session.locateEdit(ctx, start.action, event)
 		}
-		session.log(domain.NewToolFinished(event, start.at, session.dependencies.Now()))
+		finished := domain.NewToolFinished(event, start.at, session.dependencies.Now())
+		if start.before != nil {
+			finished.After = session.snapshot(ctx)
+			if finished.Edit == nil {
+				finished.Stats = session.changeStats(ctx, start.before, finished.After)
+			}
+		}
+		session.log(finished)
 	case domain.PermissionRequested:
 		session.mutex.Lock()
 		session.permissions[event.RequestID] = event
@@ -478,6 +493,7 @@ func (session *session) sendNext(ctx context.Context) {
 	}
 	next := session.queue[0]
 	session.queue = session.queue[1:]
+	session.keepCommented(ctx, next.comments)
 	text := next.text
 	if len(next.comments) > 0 {
 		next.comments = slices.Clone(next.comments)
@@ -506,19 +522,29 @@ func (session *session) dropSent(warning string) {
 	session.warn(warning)
 }
 
-// beginTurn records the changes between turns only once the origin is
-// known, as a taken message brings a snapshot of its own.
+// keepCommented keeps the snapshots comments were made on: a diff ending
+// now shows a snapshot that is not kept otherwise.
+func (session *session) keepCommented(ctx context.Context, comments []domain.ReviewComment) {
+	for _, comment := range comments {
+		if comment.Snapshot == "" {
+			continue
+		}
+		if err := session.dependencies.Snapshots.Keep(ctx, comment.Repo, comment.Snapshot); err != nil {
+			session.warn(fmt.Sprintf("keeping the snapshot of a comment: %v", err))
+		}
+	}
+}
+
 func (session *session) beginTurn(ctx context.Context) {
 	if session.current != nil {
 		return
 	}
 	session.turnsBegun++
 	session.takeWait++
-	session.backgroundBeforeTurn = session.backgroundSinceTurn || len(session.running) > 0
-	session.backgroundSinceTurn = false
 	session.current = &domain.Turn{Index: session.nextTurn, Before: session.snapshot(ctx)}
 	session.originKnown = false
 	session.nextTurn++
+	session.setRunningTurn()
 }
 
 // takeMessage opens the turn when the agent reports a taken message
@@ -541,15 +567,15 @@ func (session *session) takeMessage(ctx context.Context) {
 	// handled TurnBegan, unless a turn of the agent's own ran in between.
 	if taken.before != nil && session.turnsBegun == taken.turnsBegun+1 {
 		session.current.Before = taken.before
+		session.latest = maps.Clone(taken.before)
+		session.setRunningTurn()
 	}
-	session.recordBetweenTurns(ctx, session.current.Before)
 	session.log(taken.entry(session.dependencies.Now()))
 	session.originKnown = true
 	session.publishTurnStarted()
 }
 
-func (session *session) startTurn(ctx context.Context, byAgent bool) {
-	session.recordBetweenTurns(ctx, session.current.Before)
+func (session *session) startTurn(byAgent bool) {
 	session.originKnown = true
 	session.current.ByAgent = byAgent
 	session.publishTurnStarted()
@@ -559,49 +585,7 @@ func (session *session) publishTurnStarted() {
 	session.publish(domain.TurnStarted{Index: session.current.Index, ByAgent: session.current.ByAgent})
 }
 
-// recordBetweenTurns logs what changed since the last turn ended. Snapshot
-// commits carry their time, so equal worktrees may differ in commit id;
-// only the diff tells.
-func (session *session) recordBetweenTurns(ctx context.Context, before domain.SnapshotSet) {
-	background := session.backgroundBeforeTurn
-	session.mutex.Lock()
-	turnCount := len(session.turns)
-	var lastTurn domain.Turn
-	if turnCount > 0 {
-		lastTurn = session.turns[turnCount-1]
-	}
-	session.mutex.Unlock()
-	if turnCount == 0 {
-		return
-	}
-	var changedRanges []domain.DiffRange
-	for _, diffRange := range rangesBetween(lastTurn.After, before) {
-		if diffRange.From != diffRange.To {
-			changedRanges = append(changedRanges, diffRange)
-		}
-	}
-	if len(changedRanges) == 0 {
-		return
-	}
-	record := domain.ChangesBetweenTurns{AfterTurn: lastTurn.Index, From: lastTurn.After, To: before, Background: background}
-	files, err := session.parseRanges(ctx, changedRanges)
-	if err != nil {
-		session.warn(fmt.Sprintf("changes after turn %d: %v", lastTurn.Index, err))
-	} else {
-		if len(files) == 0 {
-			return
-		}
-		stats := domain.StatsOf(files)
-		record.Stats = &stats
-	}
-	session.mutex.Lock()
-	session.betweenTurns = append(session.betweenTurns, record)
-	session.mutex.Unlock()
-	session.log(record)
-}
-
 func (session *session) changeTask(task domain.Task) {
-	session.backgroundSinceTurn = true
 	if task.Running() {
 		entry, known := session.running[task.ID]
 		if !known {
@@ -670,15 +654,13 @@ func (session *session) recordTurn(ctx context.Context, ended domain.TurnEnded) 
 		if len(session.sent) > 0 {
 			session.dropSent("the agent stopped before taking the message")
 		}
-		session.startTurn(ctx, true)
+		session.startTurn(true)
 	}
 	turn := *session.current
 	session.current = nil
-	session.backgroundSinceTurn = len(session.running) > 0
 	turn.Status, turn.Result, turn.CostUSD, turn.Duration = ended.Status, ended.Result, ended.CostUSD, ended.Duration
-	turn.After = session.snapshot(ctx)
 	session.forgetToolStarts()
-	if files, err := session.turnDiff(ctx, turn); err != nil {
+	if files, err := session.parseRanges(ctx, domain.RangesBetween(turn.Before, session.snapshot(ctx))); err != nil {
 		session.warn(fmt.Sprintf("turn %d stats: %v", turn.Index, err))
 	} else {
 		stats := domain.StatsOf(files)
@@ -686,8 +668,39 @@ func (session *session) recordTurn(ctx context.Context, ended domain.TurnEnded) 
 	}
 	session.mutex.Lock()
 	session.turns = append(session.turns, turn)
+	session.runningTurn = domain.Turn{}
 	session.mutex.Unlock()
 	session.log(domain.TurnRecorded{Turn: turn})
+}
+
+// changeStats sums up the changes between two snapshots, nil when nothing
+// changed or the diff fails.
+func (session *session) changeStats(ctx context.Context, before, after domain.SnapshotSet) *domain.TurnStats {
+	var changed []domain.DiffRange
+	for _, diffRange := range domain.RangesBetween(before, after) {
+		if diffRange.From != diffRange.To {
+			changed = append(changed, diffRange)
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	files, err := session.parseRanges(ctx, changed)
+	if err != nil || len(files) == 0 {
+		return nil
+	}
+	stats := domain.StatsOf(files)
+	return &stats
+}
+
+// beforeCall is the newest snapshot, not one taken now: the agent reports
+// a call only once it may have run it already. Changes made since that
+// snapshot by others count as the call's.
+func (session *session) beforeCall(ctx context.Context) domain.SnapshotSet {
+	if session.latest == nil {
+		return session.snapshot(ctx)
+	}
+	return maps.Clone(session.latest)
 }
 
 // snapshot skips repos it cannot record; their diffs are then missing for
@@ -702,6 +715,10 @@ func (session *session) snapshot(ctx context.Context) domain.SnapshotSet {
 		}
 		snapshots[repo.Name] = commit
 	}
+	latest := domain.SnapshotSet{}
+	maps.Copy(latest, session.latest)
+	maps.Copy(latest, snapshots)
+	session.latest = latest
 	return snapshots
 }
 
@@ -738,6 +755,9 @@ func (session *session) bind(sessionID string) {
 }
 
 func (session *session) log(entry domain.ChatEntry) {
+	session.mutex.Lock()
+	session.toolSnapshots.Add(entry)
+	session.mutex.Unlock()
 	if session.sessionID == "" {
 		session.pending = append(session.pending, entry)
 	} else {

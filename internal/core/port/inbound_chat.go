@@ -18,14 +18,32 @@ type ChatOptions struct {
 	Warnings io.Writer
 }
 
+type DiffScopeKind int
+
+const (
+	// ScopeBranch is everything since the workspace's branches left their
+	// default branches, up to now.
+	ScopeBranch DiffScopeKind = iota
+	// ScopeTurn runs from the turn's start to the next turn's start, or to
+	// now for the latest turn.
+	ScopeTurn
+	// ScopeToolCall runs from the call's start to its end, or to now while
+	// it runs.
+	ScopeToolCall
+	// ScopeAgent is the changes of the agent's own finished tool calls,
+	// without the changes made in between by others.
+	ScopeAgent
+)
+
 // DiffScope selects what a ChatSession.Diff compares.
 type DiffScope struct {
-	// Turn is a turn's index; 0 means everything since the workspace's
-	// branches left their default branches, up to now.
+	Kind DiffScopeKind
+	// Turn is the index of a ScopeTurn.
 	Turn int
-	// BetweenTurns selects the changes made after turn Turn ended and
-	// before the next one began, see domain.ChangesBetweenTurns.
-	BetweenTurns bool
+	// ToolUseID is the call of a ScopeToolCall.
+	ToolUseID string
+	// Agent is the subagent call of a ScopeAgent, empty for the main agent.
+	Agent string
 }
 
 // DiffTarget narrows a rendered diff or host view to one repo, or one file
@@ -58,14 +76,14 @@ type ChatSession interface {
 	// Interrupt stops the current turn and drops queued messages; an agent
 	// without the Interrupt capability only loses the queue.
 	Interrupt(ctx context.Context) error
-	// Turns lists the session's turns so far, history included.
+	// Turns lists the session's recorded turns, history included.
 	Turns() []domain.Turn
-	// BetweenTurns lists the recorded changes between turns, history included.
-	BetweenTurns() []domain.ChangesBetweenTurns
+	// RunningTurn is the index of the turn under way, 0 when none is.
+	RunningTurn() int
 	Diff(ctx context.Context, scope DiffScope) ([]domain.FileDiff, error)
 	// RenderDiff is Diff coloured like the host shows it, one RenderedDiff
-	// per repo with changes; their Files agree with Diff's. The branch scope
-	// snapshots the worktrees at each call, so separate calls may differ while
+	// per repo with changes; their Files agree with Diff's. Scopes ending now
+	// look at the worktrees at each call, so separate calls may differ while
 	// the agent works. Runs git and the diff filter: keep it off the UI loop.
 	RenderDiff(ctx context.Context, scope DiffScope, target DiffTarget) ([]domain.RenderedDiff, error)
 	// HostDiffView is the command for `git diff` through the host's pager;

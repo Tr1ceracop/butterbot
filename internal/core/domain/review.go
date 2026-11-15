@@ -18,9 +18,6 @@ type ReviewComment struct {
 	Path string
 	// Turn is the turn whose diff was shown; 0 for the diff since branching.
 	Turn int
-	// BetweenTurns marks the diff of changes made after Turn ended and
-	// before the next turn began.
-	BetweenTurns bool
 	// Snapshot is the commit the diff's new side came from, so the comment
 	// can later tell whether its lines changed.
 	Snapshot string
@@ -132,10 +129,7 @@ func renderComment(message *strings.Builder, comment ReviewComment) {
 	newLines, removedLines := comment.LineRanges()
 	writeAttribute(message, "lines", newLines)
 	writeAttribute(message, "removed_lines", removedLines)
-	switch {
-	case comment.BetweenTurns:
-		writeAttribute(message, "after_turn", strconv.Itoa(comment.Turn))
-	case comment.Turn > 0:
+	if comment.Turn > 0 {
 		writeAttribute(message, "turn", strconv.Itoa(comment.Turn))
 	}
 	message.WriteString(">\n<hunk>\n")

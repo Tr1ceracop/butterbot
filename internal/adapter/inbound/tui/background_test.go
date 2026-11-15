@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -40,76 +39,6 @@ func TestTurnStartedByAgent(t *testing.T) {
 	}
 	if chatModel.busy {
 		t.Error("still busy after the turn")
-	}
-}
-
-func TestBetweenTurnsLines(t *testing.T) {
-	chatModel := apply(newTestModel(&fakeChat{}),
-		domain.EntryAdded{Entry: domain.ChangesBetweenTurns{AfterTurn: 1, Background: true, Stats: &domain.TurnStats{FilesChanged: 2, LinesAdded: 40, LinesRemoved: 12}}},
-		domain.EntryAdded{Entry: domain.ChangesBetweenTurns{AfterTurn: 3, Stats: &domain.TurnStats{FilesChanged: 1, LinesAdded: 1}}},
-	)
-	view := plainView(chatModel)
-	if line := lineWith(t, view, "after turn 1"); !strings.Contains(line, "── background work after turn 1 · 2 files +40 −12 ──") {
-		t.Errorf("line %q", line)
-	}
-	if line := lineWith(t, view, "between turns"); !strings.Contains(line, "── between turns 3 and 4 · 1 file +1 −0 ──") {
-		t.Errorf("line %q", line)
-	}
-}
-
-func betweenChat() *fakeChat {
-	chat := changesChat()
-	chat.between = []domain.ChangesBetweenTurns{{AfterTurn: 1, From: domain.SnapshotSet{"api": "a1"}, To: domain.SnapshotSet{"api": "a1x"}, Background: true}}
-	chat.betweenDiffs = map[int][]domain.RenderedDiff{1: {renderedOf("a1x", xGo)}}
-	chat.history = []domain.ChatEntry{
-		domain.TurnRecorded{Turn: turn1},
-		chat.between[0],
-		domain.TurnRecorded{Turn: turn2},
-	}
-	return chat
-}
-
-func TestChangesTabStepsThroughBetweenTurns(t *testing.T) {
-	chat := betweenChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
-	chatModel = pressAndRun(t, chatModel, letter('['))
-	view := plainView(chatModel)
-	if bar := lineWith(t, view, "[Changes]"); !strings.Contains(bar, "between turns 1 and 2") {
-		t.Errorf("tab bar %q", bar)
-	}
-	if fmt.Sprint(chat.betweenRequests) != "[1]" {
-		t.Errorf("between requests %v", chat.betweenRequests)
-	}
-	if !strings.Contains(view, "  M x.go") || strings.Contains(view, "y.go") {
-		t.Errorf("between diff:\n%s", view)
-	}
-	if scope := chatModel.shownScope(); scope.Turn != 1 || !scope.BetweenTurns {
-		t.Errorf("scope %+v", scope)
-	}
-
-	chatModel = pressAndRun(t, chatModel, letter('['))
-	if bar := lineWith(t, plainView(chatModel), "[Changes]"); !strings.Contains(bar, "turn 1 of 2") {
-		t.Errorf("tab bar %q", bar)
-	}
-	chatModel = pressAndRun(t, chatModel, letter(']'), letter(']'))
-	if bar := lineWith(t, plainView(chatModel), "[Changes]"); !strings.Contains(bar, "turn 2 of 2") || !chatModel.diffPane.scope.latest {
-		t.Errorf("tab bar %q, scope %+v", bar, chatModel.diffPane.scope)
-	}
-	if fmt.Sprint(chat.betweenRequests) != "[1]" {
-		t.Errorf("between diff not cached: %v", chat.betweenRequests)
-	}
-}
-
-func TestClickingBetweenTurnsOpensItsChanges(t *testing.T) {
-	chat := betweenChat()
-	chatModel := resized(newTestModel(chat), 160, 40)
-	chatModel = clickOn(t, chatModel, "background work after turn 1", 0)
-	if !chatModel.paneHasKeys() || chatModel.pane.tab != changesTab || !chatModel.showsBetween() || chatModel.shownTurn() != 1 {
-		t.Fatalf("pane %+v, scope %+v", chatModel.pane, chatModel.diffPane.scope)
-	}
-	assertContains(t, plainView(chatModel), "between turns 1 and 2", "  M x.go")
-	if len(chat.diffRequests) != 0 || fmt.Sprint(chat.betweenRequests) != "[1]" {
-		t.Errorf("requests %v, between %v", chat.diffRequests, chat.betweenRequests)
 	}
 }
 

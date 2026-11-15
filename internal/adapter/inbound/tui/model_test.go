@@ -29,16 +29,18 @@ type fakeChat struct {
 	// cannotInterrupt takes the Interrupt capability away.
 	cannotInterrupt bool
 
+	// running is the turn under way, 0 for none.
+	running int
+	// diffs hold the branch's (0) and turns' diffs by turn; callDiffs the
+	// tool call and agent scopes' by scope.
 	diffs        map[int][]domain.RenderedDiff
 	diffErrors   map[int]error
 	diffRequests []int
-	// between are the changes between turns; betweenDiffs holds their
-	// diffs by the turn they follow.
-	between         []domain.ChangesBetweenTurns
-	betweenDiffs    map[int][]domain.RenderedDiff
-	betweenRequests []int
-	hostViews       []string
-	reviews         [][]domain.ReviewComment
+	callDiffs    map[port.DiffScope][]domain.RenderedDiff
+	callErrors   map[port.DiffScope]error
+	callRequests []port.DiffScope
+	hostViews    []string
+	reviews      [][]domain.ReviewComment
 }
 
 func (chat *fakeChat) RenderChange(_ context.Context, change domain.FileChange) (domain.RenderedDiff, error) {
@@ -52,9 +54,7 @@ func (chat *fakeChat) Capabilities() domain.AgentCapabilities {
 
 func (chat *fakeChat) History() []domain.ChatEntry { return chat.history }
 func (chat *fakeChat) Turns() []domain.Turn        { return chat.turns }
-func (chat *fakeChat) BetweenTurns() []domain.ChangesBetweenTurns {
-	return chat.between
-}
+func (chat *fakeChat) RunningTurn() int            { return chat.running }
 func (chat *fakeChat) Send(_ context.Context, text string) error {
 	chat.sent = append(chat.sent, text)
 	return nil
@@ -73,6 +73,8 @@ func (chat *fakeChat) AnswerPermission(_ context.Context, requestID string, deci
 
 func newTestModel(chat *fakeChat) model {
 	chatModel := newModel(context.Background(), chat, Options{Name: "work", Branch: "main", RootDir: "/work"})
+	// runCmd runs every command it gets, ticks included: they must not wait.
+	chatModel.liveInterval = 0
 	updated, _ := chatModel.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	return updated.(model)
 }

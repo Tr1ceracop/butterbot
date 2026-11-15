@@ -58,7 +58,6 @@ func TestConversationStoreRoundTripsEveryKind(t *testing.T) {
 			CostUSD:  0.25,
 			Duration: 3 * time.Second,
 			Before:   domain.SnapshotSet{"api": "aaa111"},
-			After:    domain.SnapshotSet{"api": "bbb222", "web": "ccc333"},
 			Stats:    &domain.TurnStats{FilesChanged: 2, LinesAdded: 10, LinesRemoved: 3},
 		}},
 		domain.TaskUpdated{
@@ -68,13 +67,8 @@ func TestConversationStoreRoundTripsEveryKind(t *testing.T) {
 			},
 			At: time.Date(2026, 11, 14, 9, 32, 0, 0, time.UTC),
 		},
-		domain.ChangesBetweenTurns{
-			AfterTurn:  1,
-			From:       domain.SnapshotSet{"api": "bbb222"},
-			To:         domain.SnapshotSet{"api": "ddd444"},
-			Background: true,
-			Stats:      &domain.TurnStats{FilesChanged: 1, LinesAdded: 1},
-		},
+		domain.ToolCalled{ID: "tool-5", Name: "Bash", Action: domain.ToolAction{Kind: domain.ToolCommand}, Before: domain.SnapshotSet{"api": "bbb222"}},
+		domain.ToolFinished{ToolUseID: "tool-5", After: domain.SnapshotSet{"api": "ddd444"}},
 		domain.TurnRecorded{Turn: domain.Turn{Index: 2, ByAgent: true, Before: domain.SnapshotSet{"api": "ddd444"}}},
 	}
 	for _, entry := range entries {
@@ -203,6 +197,7 @@ func TestConversationStoreLoadsLogsWithoutToolDetailsAndStats(t *testing.T) {
 		`{"kind":"tool_called","entry":{"ID":"t1","Name":"Bash","Input":{"command":"ls"},"ParentToolUseID":""}}`,
 		`{"kind":"tool_finished","entry":{"ToolUseID":"t1","IsError":false,"Output":"a","Truncated":false}}`,
 		`{"kind":"turn_recorded","entry":{"Turn":{"Index":1,"Status":0,"Result":"","CostUSD":0,"Duration":0,"Before":{},"After":{}}}}`,
+		`{"kind":"changes_between_turns","entry":{"AfterTurn":1,"From":{"api":"a"},"To":{"api":"b"}}}`,
 		"")
 	loaded, err := NewConversationStore(dir, nil).Load("session-1")
 	if err != nil {
@@ -211,7 +206,7 @@ func TestConversationStoreLoadsLogsWithoutToolDetailsAndStats(t *testing.T) {
 	want := []domain.ChatEntry{
 		domain.ToolCalled{ID: "t1", Name: "Bash", Input: map[string]any{"command": "ls"}, Action: domain.ToolAction{Kind: domain.ToolOther}},
 		domain.ToolFinished{ToolUseID: "t1", Output: "a"},
-		domain.TurnRecorded{Turn: domain.Turn{Index: 1, Before: domain.SnapshotSet{}, After: domain.SnapshotSet{}}},
+		domain.TurnRecorded{Turn: domain.Turn{Index: 1, Before: domain.SnapshotSet{}}},
 	}
 	if !reflect.DeepEqual(loaded, want) {
 		t.Errorf("got %#v\nwant %#v", loaded, want)

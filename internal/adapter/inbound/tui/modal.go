@@ -152,7 +152,7 @@ func (chatModel *model) runCommand(text string) tea.Cmd {
 		chatModel.agentsView = agentsView{}
 		chatModel.openPane(tab)
 		if tab == changesTab && !chatModel.diffPane.review.active() {
-			chatModel.diffPane.scope = changesScope{latest: true}
+			chatModel.diffPane.scope = changesScope{}
 		}
 		chatModel.layout(true)
 	case "mouse":

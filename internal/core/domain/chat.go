@@ -50,6 +50,9 @@ type ToolCalled struct {
 	Action          ToolAction
 	ParentToolUseID string
 	At              time.Time
+	// Before is the worktrees as the call started; nil for calls that
+	// cannot change files.
+	Before SnapshotSet `json:",omitempty"`
 }
 
 // ToolFinished keeps at most ToolOutputLimit bytes of each output: the
@@ -66,6 +69,11 @@ type ToolFinished struct {
 	Truncated bool
 	Started   time.Time
 	Finished  time.Time
+	// After is the worktrees as the call ended, when its start has a Before.
+	After SnapshotSet `json:",omitempty"`
+	// Stats sums up the changes from Before to After, for calls without an
+	// Edit that changed files.
+	Stats *TurnStats `json:",omitempty"`
 }
 
 // Duration is 0 when the start is unknown.
@@ -82,8 +90,8 @@ type PermissionAnswered struct {
 	Allowed   bool
 }
 
-// TurnRecorded closes a turn: the snapshots before the message was sent
-// and after the agent finished bracket the agent's changes.
+// TurnRecorded closes a turn. Its changes run from its Before to the next
+// turn's Before.
 type TurnRecorded struct {
 	Turn Turn
 }
@@ -94,26 +102,13 @@ type TaskUpdated struct {
 	At   time.Time
 }
 
-// ChangesBetweenTurns records changes made after turn AfterTurn ended and
-// before the next turn began, e.g. by a background subagent or by hand.
-type ChangesBetweenTurns struct {
-	AfterTurn int
-	// From is AfterTurn's After, To the next turn's Before.
-	From SnapshotSet
-	To   SnapshotSet
-	// Background is set when a background task ran in between.
-	Background bool
-	Stats      *TurnStats
-}
-
-func (UserText) chatEntry()            {}
-func (TaskUpdated) chatEntry()         {}
-func (ChangesBetweenTurns) chatEntry() {}
-func (AgentReply) chatEntry()          {}
-func (ToolCalled) chatEntry()          {}
-func (ToolFinished) chatEntry()        {}
-func (PermissionAnswered) chatEntry()  {}
-func (TurnRecorded) chatEntry()        {}
+func (UserText) chatEntry()           {}
+func (TaskUpdated) chatEntry()        {}
+func (AgentReply) chatEntry()         {}
+func (ToolCalled) chatEntry()         {}
+func (ToolFinished) chatEntry()       {}
+func (PermissionAnswered) chatEntry() {}
+func (TurnRecorded) chatEntry()       {}
 
 const ToolOutputLimit = 64 << 10
 
@@ -186,9 +181,9 @@ type Turn struct {
 	Result   string
 	CostUSD  float64
 	Duration time.Duration
-	Before   SnapshotSet
-	After    SnapshotSet
-	// Stats is nil when the turn's diff is unknown.
+	// Before is the worktrees as the turn began.
+	Before SnapshotSet
+	// Stats sums up the changes from Before to the turn's end; nil when unknown.
 	Stats *TurnStats
 }
 

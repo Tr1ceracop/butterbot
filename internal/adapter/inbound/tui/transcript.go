@@ -19,6 +19,7 @@ var (
 	warningStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	addedStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	removedStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
+	modifiedStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	cardStyle       = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
 	cardTitleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5"))
 	sentPromptStyle = lipgloss.NewStyle().
@@ -37,7 +38,6 @@ const (
 	replyItem
 	groupItem
 	turnItem
-	betweenItem
 	warningItem
 	// agentHeaderItem opens a subagent's view: what it is, how it runs, and
 	// its report once done.
@@ -50,7 +50,6 @@ type item struct {
 	comments []domain.ReviewComment
 	group    *toolGroup
 	turn     domain.Turn
-	between  domain.ChangesBetweenTurns
 	// agent is the subagent call an agentHeaderItem describes.
 	agent *toolCall
 
@@ -110,8 +109,6 @@ func (transcript *transcript) add(entry domain.ChatEntry) {
 			transcript.stopOpenCalls()
 		}
 		transcript.items = append(transcript.items, item{kind: turnItem, turn: entry.Turn})
-	case domain.ChangesBetweenTurns:
-		transcript.items = append(transcript.items, item{kind: betweenItem, between: entry})
 	case domain.TaskUpdated:
 		transcript.updateTask(entry.Task)
 	}
@@ -350,8 +347,6 @@ func (transcript *transcript) renderItem(item item, width int, spinnerFrame stri
 		return renderGroup(item.group, width, spinnerFrame, marked)
 	case turnItem:
 		return renderTurnSeparator(item.turn, width)
-	case betweenItem:
-		return renderBetweenSeparator(item.between, width)
 	case warningItem:
 		return warningStyle.Render(wrap.Render("! " + item.text))
 	case agentHeaderItem:
@@ -385,16 +380,6 @@ func renderTurnSeparator(turn domain.Turn, width int) string {
 	}
 	fill := max(width-lipgloss.Width(label)-2, 0)
 	return style.Render("──" + label + strings.Repeat("─", fill))
-}
-
-func renderBetweenSeparator(between domain.ChangesBetweenTurns, width int) string {
-	label := fmt.Sprintf(" between turns %d and %d", between.AfterTurn, between.AfterTurn+1)
-	if between.Background {
-		label = fmt.Sprintf(" background work after turn %d", between.AfterTurn)
-	}
-	label += statsLabel(between.Stats) + " "
-	fill := max(width-lipgloss.Width(label)-2, 0)
-	return dimStyle.Render("──" + label + strings.Repeat("─", fill))
 }
 
 func statsLabel(stats *domain.TurnStats) string {

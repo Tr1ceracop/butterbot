@@ -15,6 +15,7 @@ import (
 var (
 	doneStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
 	selectedStyle = lipgloss.NewStyle().Reverse(true)
+	subagentStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
 )
 
 // toolRow is a line of the Tools tab's list: a turn header when call is
@@ -23,6 +24,65 @@ type toolRow struct {
 	turn  int
 	call  *toolCall
 	depth int
+	// agentName names the subagent of a call mixed into the main agent's list.
+	agentName string
+}
+
+// toolRows are the Tools tab's rows for the shown view and the tab's toggles.
+func (chatModel model) toolRows() []toolRow {
+	var rows []toolRow
+	if chatModel.agent == "" && chatModel.pane.subagentCalls {
+		rows = chatModel.mixedToolRows()
+	} else {
+		rows = chatModel.transcript.toolRows(chatModel.agent, chatModel.pane.expanded)
+	}
+	if !chatModel.pane.changedOnly {
+		return rows
+	}
+	return keepRows(rows, func(call *toolCall) bool { return chatModel.calls.changedFiles(call.called.ID) })
+}
+
+// mixedToolRows lists every call, subagents' included, by the turn and in
+// the order they started.
+func (chatModel model) mixedToolRows() []toolRow {
+	var rows []toolRow
+	shownTurn := 0
+	for _, toolUseID := range chatModel.calls.order {
+		call, known := chatModel.transcript.calls[toolUseID]
+		if !known {
+			continue
+		}
+		turn := chatModel.calls.turn[toolUseID]
+		if turn != shownTurn {
+			rows = append(rows, toolRow{turn: turn})
+			shownTurn = turn
+		}
+		row := toolRow{turn: turn, call: call}
+		if parent := chatModel.transcript.agentCall(call.called.ParentToolUseID); parent != nil {
+			row.agentName = agentName(parent)
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// keepRows keeps the calls that pass, and the turn headers above them.
+func keepRows(rows []toolRow, keep func(*toolCall) bool) []toolRow {
+	var kept []toolRow
+	var header *toolRow
+	for index, row := range rows {
+		switch {
+		case row.call == nil:
+			header = &rows[index]
+		case keep(row.call):
+			if header != nil {
+				kept = append(kept, *header)
+				header = nil
+			}
+			kept = append(kept, row)
+		}
+	}
+	return kept
 }
 
 // toolRows lists every call of an agent's view under the turn it belongs
@@ -110,15 +170,48 @@ func renderToolRow(row toolRow, rootDir string, width int, selected, expanded bo
 	icon := statusIcon(call)
 	name := callName(call)
 	stat := callStat(call)
+	agent := ""
+	if row.agentName != "" {
+		agent = truncate(row.agentName, max(width/4, 8))
+		stat = joinNonEmpty(" · ", agent, stat)
+	}
 	room := width - lipgloss.Width(indent) - 2 - lipgloss.Width(stat) - 1
 	label := fmt.Sprintf("%-6s %s", name, callArgument(call, rootDir))
 	label = truncate(label, max(room, 4))
 	gap := max(width-lipgloss.Width(indent)-2-lipgloss.Width(label)-lipgloss.Width(stat), 1)
 	if selected {
 		plainIcon := ansiStrip(icon)
-		return selectedStyle.Render(indent + plainIcon + " " + label + strings.Repeat(" ", gap) + stat)
+		return selectedStyle.Render(indent+plainIcon+" "+label+strings.Repeat(" ", gap)) + styleStat(stat, selectedStyle, true)
 	}
-	return indent + icon + " " + label + strings.Repeat(" ", gap) + dimStyle.Render(stat)
+	if agent != "" {
+		rest := strings.TrimPrefix(strings.TrimPrefix(stat, agent), " · ")
+		styledStat := subagentStyle.Render(agent)
+		if rest != "" {
+			styledStat += styleStat(" · "+rest, dimStyle, false)
+		}
+		return indent + icon + " " + subagentStyle.Render(label) + strings.Repeat(" ", gap) + styledStat
+	}
+	return indent + icon + " " + label + strings.Repeat(" ", gap) + styleStat(stat, dimStyle, false)
+}
+
+// styleStat colours a stat's line counts, +n added and −n removed, and
+// the rest of it with base.
+func styleStat(stat string, base lipgloss.Style, selected bool) string {
+	var styled strings.Builder
+	for index, word := range strings.Split(stat, " ") {
+		if index > 0 {
+			styled.WriteString(base.Render(" "))
+		}
+		style := base
+		switch {
+		case len(word) > 1 && strings.HasPrefix(word, "+"):
+			style = addedStyle.Reverse(selected)
+		case len(word) > len("−") && strings.HasPrefix(word, "−"):
+			style = removedStyle.Reverse(selected)
+		}
+		styled.WriteString(style.Render(word))
+	}
+	return styled.String()
 }
 
 func statusIcon(call *toolCall) string {
@@ -216,12 +309,19 @@ func callStat(call *toolCall) string {
 	return strings.Join(parts, " · ")
 }
 
+// lineCounts come from an edit's patch, else from the call's snapshots,
+// e.g. for a command that changed files.
 func lineCounts(call *toolCall) (int, int, bool) {
-	if call.finished == nil || call.finished.Edit == nil {
+	switch {
+	case call.finished == nil:
 		return 0, 0, false
+	case call.finished.Edit != nil:
+		stats := domain.StatsOf([]domain.FileDiff{{Hunks: call.finished.Edit.Hunks}})
+		return stats.LinesAdded, stats.LinesRemoved, true
+	case call.finished.Stats != nil:
+		return call.finished.Stats.LinesAdded, call.finished.Stats.LinesRemoved, true
 	}
-	stats := domain.StatsOf([]domain.FileDiff{{Hunks: call.finished.Edit.Hunks}})
-	return stats.LinesAdded, stats.LinesRemoved, true
+	return 0, 0, false
 }
 
 // callDuration prefers a subagent's own measure, which a background run

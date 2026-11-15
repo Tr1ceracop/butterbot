@@ -7,6 +7,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
 
 // splitMinWidth is the narrowest terminal that shows chat and pane side by
@@ -29,7 +30,12 @@ type pane struct {
 	tab        paneTab
 	selectedID string
 	// expanded holds the subagent calls whose own calls are listed.
-	expanded     map[string]bool
+	expanded map[string]bool
+	// changedOnly lists only calls that changed files; subagentCalls mixes
+	// the subagents' calls into the main agent's list.
+	changedOnly   bool
+	subagentCalls bool
+
 	listOffset   int
 	detailOffset int
 	// detailFor is the call detailOffset scrolls; another call starts at the top.
@@ -82,7 +88,7 @@ func (chatModel *model) openPane(tab paneTab) {
 
 // selection lists the Tools tab's rows and the selected one, -1 for none.
 func (chatModel model) selection() ([]toolRow, int) {
-	rows := chatModel.transcript.toolRows(chatModel.agent, chatModel.pane.expanded)
+	rows := chatModel.toolRows()
 	if call, known := chatModel.transcript.calls[chatModel.pane.selectedID]; known {
 		if index := rowOf(rows, call, call.called.ParentToolUseID); index >= 0 {
 			return rows, index
@@ -202,6 +208,18 @@ func (chatModel model) handlePaneKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 }
 
 func (chatModel *model) handleToolsKey(keystroke string) tea.Cmd {
+	switch keystroke {
+	case "f":
+		chatModel.pane.changedOnly = !chatModel.pane.changedOnly
+		return nil
+	case "s":
+		if chatModel.agent != "" {
+			chatModel.notice = "s mixes subagents' calls into the main agent's list"
+			return nil
+		}
+		chatModel.pane.subagentCalls = !chatModel.pane.subagentCalls
+		return nil
+	}
 	rows, index := chatModel.selection()
 	if index < 0 {
 		return nil
@@ -230,6 +248,8 @@ func (chatModel *model) handleToolsKey(keystroke string) tea.Cmd {
 		if call != nil && call.isSubagent() {
 			chatModel.expand(call, false)
 		}
+	case "d":
+		chatModel.showCallChanges(call)
 	case "y":
 		if call.kind() == domain.ToolCommand {
 			chatModel.notice = "command copied"
@@ -237,6 +257,29 @@ func (chatModel *model) handleToolsKey(keystroke string) tea.Cmd {
 		}
 	}
 	return nil
+}
+
+// showCallChanges opens the Changes tab on what a call changed.
+func (chatModel *model) showCallChanges(call *toolCall) {
+	switch {
+	case chatModel.agent != "":
+		chatModel.notice = "a subagent's Changes are its own edits: d works in the main view"
+		return
+	case chatModel.diffPane.review.active():
+		chatModel.notice = "finish or cancel the selection in Changes first"
+		return
+	}
+	if _, known := chatModel.calls.snapshots.Call(call.called.ID); !known {
+		chatModel.notice = "no snapshots of this call: it cannot change files"
+		return
+	}
+	if !chatModel.calls.changedFiles(call.called.ID) {
+		chatModel.notice = "this call changed no files"
+		return
+	}
+	chatModel.diffPane.scope.kind, chatModel.diffPane.scope.toolUseID = port.ScopeToolCall, call.called.ID
+	chatModel.diffPane.linesFocused = false
+	chatModel.pane.tab, chatModel.pane.fullscreen = changesTab, false
 }
 
 func (chatModel *model) expand(call *toolCall, expanded bool) {
@@ -266,7 +309,11 @@ func (chatModel model) paneView(width, height int) []string {
 	}
 	rows, index := chatModel.selection()
 	if index < 0 {
-		lines = append(lines, dimStyle.Render("No tool calls yet."))
+		message := "No tool calls yet."
+		if chatModel.pane.changedOnly {
+			message = "No tool call changed files. f lists all."
+		}
+		lines = append(lines, dimStyle.Render(message))
 		return fitBlock(lines, width, height)
 	}
 	listHeight, detailHeight := paneHeights(height, len(rows))
@@ -308,14 +355,30 @@ func (chatModel model) tabBar(width int) string {
 	}
 	bar := strings.Join(tabs, " ")
 	scope := ""
+	label := chatModel.toolsFilterLabel()
 	if chatModel.pane.tab == changesTab {
-		scope = " " + chatModel.scopeLabel() + " "
+		label = chatModel.scopeLabel()
+	}
+	if label != "" {
+		scope = " " + truncate(label, max(width-lipgloss.Width(bar)-6, 4)) + " "
 	}
 	fill := max(width-lipgloss.Width(bar)-1-lipgloss.Width(scope)-1, 0)
 	if scope != "" {
 		return bar + dimStyle.Render(" "+strings.Repeat("─", fill)) + scope + dimStyle.Render("─")
 	}
 	return bar + dimStyle.Render(" "+strings.Repeat("─", max(width-lipgloss.Width(bar)-1, 0)))
+}
+
+// toolsFilterLabel names the Tools tab's filters, empty for none.
+func (chatModel model) toolsFilterLabel() string {
+	var filters []string
+	if chatModel.pane.changedOnly {
+		filters = append(filters, "changed files only")
+	}
+	if chatModel.pane.subagentCalls && chatModel.agent == "" {
+		filters = append(filters, "with subagents")
+	}
+	return strings.Join(filters, " · ")
 }
 
 // fitBlock makes lines exactly height lines of width cells.

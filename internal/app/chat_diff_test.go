@@ -81,7 +81,7 @@ func TestChatRendersTurnAndBranchDiffs(t *testing.T) {
 	}
 	awaitTurnRecorded(t, chat)
 
-	turnFiles := assertRenderedMatchesDiff(t, chat, port.DiffScope{Turn: 1})
+	turnFiles := assertRenderedMatchesDiff(t, chat, port.DiffScope{Kind: port.ScopeTurn, Turn: 1})
 	if got := diffSummary(turnFiles); !reflect.DeepEqual(got, []string{"keep.txt -4,+vier"}) {
 		t.Errorf("turn diff %v", got)
 	}
@@ -95,7 +95,7 @@ func TestChatRendersTurnAndBranchDiffs(t *testing.T) {
 		t.Errorf("one file %+v, %v", oneFile, err)
 	}
 
-	command, err := chat.HostDiffView(ctx, port.DiffScope{Turn: 1}, port.DiffTarget{Repo: repoName}, false)
+	command, err := chat.HostDiffView(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 1}, port.DiffTarget{Repo: repoName}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,10 +185,10 @@ func TestChatSnapshotsEveryRepoOfAMultiRepoWorkspace(t *testing.T) {
 	}
 	awaitTurnRecorded(t, chat)
 	turns := chat.Turns()
-	if len(turns) != 1 || len(turns[0].Before) != 2 || len(turns[0].After) != 2 {
+	if len(turns) != 1 || len(turns[0].Before) != 2 {
 		t.Fatalf("turns %+v", turns)
 	}
-	files, err := chat.Diff(ctx, port.DiffScope{Turn: 1})
+	files, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,5 +213,66 @@ func TestChatWarnsAboutAWorkspaceWithoutRepos(t *testing.T) {
 	defer chat.Close()
 	if !strings.Contains(warnings.String(), "no git repo") {
 		t.Errorf("warnings %q", warnings.String())
+	}
+}
+
+func TestChatDiffsToolCallsAndAgentsApart(t *testing.T) {
+	isolateGitConfig(t)
+	ctx := context.Background()
+	root := resolvedTempDir(t)
+	newRepo(t, root, map[string]string{"main.txt": "1\n2\n3\n4\n5\n6\n"})
+	agent := &scriptedAgent{events: make(chan domain.AgentEvent)}
+	// The pump takes events one at a time: once the next one is taken, the
+	// snapshot of the previous one is done.
+	settle := func() { agent.events <- domain.TextDelta{} }
+	call := func(toolUseID, parent string, kind domain.ToolKind, work func()) {
+		agent.events <- domain.ToolUse{ID: toolUseID, ParentToolUseID: parent, Action: domain.ToolAction{Kind: kind}}
+		settle()
+		work()
+		agent.events <- domain.ToolResult{ToolUseID: toolUseID, ParentToolUseID: parent}
+		settle()
+	}
+	// Claude may run a call before it reports it.
+	ranBeforeReported := func(toolUseID string, work func()) {
+		work()
+		agent.events <- domain.ToolUse{ID: toolUseID, Action: domain.ToolAction{Kind: domain.ToolWrite}}
+		agent.events <- domain.ToolResult{ToolUseID: toolUseID}
+		settle()
+	}
+	agent.work = func() {
+		ranBeforeReported("write1", func() { writeFiles(t, root, map[string]string{"new.txt": "fresh\n"}) })
+		call("edit1", "", domain.ToolEdit, func() { writeFiles(t, root, map[string]string{"main.txt": "one\n2\n3\n4\n5\n6\n"}) })
+		agent.events <- domain.ToolUse{ID: "agent1", Action: domain.ToolAction{Kind: domain.ToolSubagent}}
+		settle()
+		call("sub1", "agent1", domain.ToolCommand, func() { writeFiles(t, root, map[string]string{"sub.txt": "by the subagent\n"}) })
+		agent.events <- domain.ToolResult{ToolUseID: "agent1"}
+		call("edit2", "", domain.ToolEdit, func() { writeFiles(t, root, map[string]string{"main.txt": "one\n2\n3\n4\n5\nsix\n"}) })
+	}
+	chat, err := newChat(layoutAt(t, root), agent).Open(ctx, port.ChatOptions{New: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer chat.Close()
+	if err := chat.Send(ctx, "work"); err != nil {
+		t.Fatal(err)
+	}
+	awaitTurnRecorded(t, chat)
+	writeFiles(t, root, map[string]string{"later.txt": "by hand\n"})
+
+	for _, check := range []struct {
+		scope port.DiffScope
+		want  []string
+	}{
+		{port.DiffScope{Kind: port.ScopeToolCall, ToolUseID: "write1"}, []string{"new.txt +fresh"}},
+		{port.DiffScope{Kind: port.ScopeToolCall, ToolUseID: "edit1"}, []string{"main.txt -1,+one"}},
+		{port.DiffScope{Kind: port.ScopeToolCall, ToolUseID: "agent1"}, []string{"sub.txt +by the subagent"}},
+		{port.DiffScope{Kind: port.ScopeAgent}, []string{"main.txt -1,+one,-6,+six", "new.txt +fresh"}},
+		{port.DiffScope{Kind: port.ScopeAgent, Agent: "agent1"}, []string{"sub.txt +by the subagent"}},
+		{port.DiffScope{Kind: port.ScopeTurn, Turn: 1}, []string{"later.txt +by hand", "main.txt -1,+one,-6,+six", "new.txt +fresh", "sub.txt +by the subagent"}},
+	} {
+		files := assertRenderedMatchesDiff(t, chat, check.scope)
+		if got := diffSummary(files); !reflect.DeepEqual(got, check.want) {
+			t.Errorf("%+v: %v, want %v", check.scope, got, check.want)
+		}
 	}
 }

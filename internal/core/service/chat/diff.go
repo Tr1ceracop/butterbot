@@ -30,7 +30,7 @@ func (session *session) RenderDiff(ctx context.Context, scope port.DiffScope, ta
 	var rendered []domain.RenderedDiff
 	for _, diffRange := range diffRanges {
 		diffRange.Path = target.Path
-		repoDiff, err := session.dependencies.DiffRenderer.RenderRange(ctx, diffRange)
+		repoDiff, err := session.renderRange(ctx, diffRange)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", diffRange.Repo, err)
 		}
@@ -38,6 +38,31 @@ func (session *session) RenderDiff(ctx context.Context, scope port.DiffScope, ta
 			rendered = append(rendered, repoDiff)
 		}
 	}
+	return rendered, nil
+}
+
+// renderedLimit bounds the rendered ranges kept; a live diff is asked for
+// again and again, mostly unchanged.
+const renderedLimit = 32
+
+// renderRange renders a range once: snapshot commits never change.
+func (session *session) renderRange(ctx context.Context, diffRange domain.DiffRange) (domain.RenderedDiff, error) {
+	session.renderedMutex.Lock()
+	rendered, known := session.rendered[diffRange]
+	session.renderedMutex.Unlock()
+	if known {
+		return rendered, nil
+	}
+	rendered, err := session.dependencies.DiffRenderer.RenderRange(ctx, diffRange)
+	if err != nil {
+		return domain.RenderedDiff{}, err
+	}
+	session.renderedMutex.Lock()
+	if len(session.rendered) >= renderedLimit {
+		clear(session.rendered)
+	}
+	session.rendered[diffRange] = rendered
+	session.renderedMutex.Unlock()
 	return rendered, nil
 }
 
@@ -63,51 +88,123 @@ func (session *session) RenderChange(ctx context.Context, change domain.FileChan
 
 // diffRanges resolves a scope to one range per repo, all repos when onlyRepo is empty.
 func (session *session) diffRanges(ctx context.Context, scope port.DiffScope, onlyRepo string) ([]domain.DiffRange, error) {
-	if scope.Turn == 0 {
+	var diffRanges []domain.DiffRange
+	var err error
+	switch scope.Kind {
+	case port.ScopeBranch:
 		return session.branchRanges(ctx, onlyRepo)
+	case port.ScopeTurn:
+		diffRanges, err = session.turnRanges(ctx, scope.Turn, onlyRepo)
+	case port.ScopeToolCall:
+		diffRanges, err = session.callRanges(ctx, scope.ToolUseID, onlyRepo)
+	case port.ScopeAgent:
+		diffRanges, err = session.agentRanges(ctx, scope.Agent, onlyRepo)
+	default:
+		return nil, fmt.Errorf("unknown diff scope %d", scope.Kind)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return onlyIn(diffRanges, onlyRepo), nil
+}
+
+func onlyIn(diffRanges []domain.DiffRange, onlyRepo string) []domain.DiffRange {
+	if onlyRepo == "" {
+		return diffRanges
+	}
+	return slices.DeleteFunc(diffRanges, func(diffRange domain.DiffRange) bool { return diffRange.Repo != onlyRepo })
+}
+
+// turnRanges run from the turn's start to the next turn's start, or to now
+// when no turn followed.
+func (session *session) turnRanges(ctx context.Context, turnIndex int, onlyRepo string) ([]domain.DiffRange, error) {
+	session.mutex.Lock()
+	starts := make([]domain.Turn, 0, len(session.turns)+1)
+	starts = append(starts, session.turns...)
+	if session.runningTurn.Index > 0 {
+		starts = append(starts, session.runningTurn)
+	}
+	session.mutex.Unlock()
+	position := slices.IndexFunc(starts, func(turn domain.Turn) bool { return turn.Index == turnIndex })
+	if position < 0 {
+		return nil, fmt.Errorf("turn %d: %w", turnIndex, domain.ErrNoSuchTurn)
+	}
+	if position+1 < len(starts) {
+		return domain.RangesBetween(starts[position].Before, starts[position+1].Before), nil
+	}
+	now, err := session.peek(ctx, onlyRepo)
+	if err != nil {
+		return nil, err
+	}
+	return domain.RangesBetween(starts[position].Before, now), nil
+}
+
+func (session *session) callRanges(ctx context.Context, toolUseID, onlyRepo string) ([]domain.DiffRange, error) {
+	session.mutex.Lock()
+	call, known := session.toolSnapshots.Call(toolUseID)
+	session.mutex.Unlock()
+	if !known {
+		return nil, fmt.Errorf("%s: %w", toolUseID, domain.ErrNoSuchToolCall)
+	}
+	after := call.After
+	if !call.Finished() {
+		now, err := session.peek(ctx, onlyRepo)
+		if err != nil {
+			return nil, err
+		}
+		after = now
+	}
+	return domain.RangesBetween(call.Before, after), nil
+}
+
+// agentRanges combine the agent's steps per repo, onto the snapshot
+// before its first step there.
+func (session *session) agentRanges(ctx context.Context, agent, onlyRepo string) ([]domain.DiffRange, error) {
+	session.mutex.Lock()
+	steps := session.toolSnapshots.AgentSteps(agent)
+	session.mutex.Unlock()
+	stepsByRepo := map[string][]domain.DiffRange{}
+	for _, step := range steps {
+		for _, diffRange := range domain.RangesBetween(step.Before, step.After) {
+			if diffRange.From != diffRange.To && (onlyRepo == "" || diffRange.Repo == onlyRepo) {
+				stepsByRepo[diffRange.Repo] = append(stepsByRepo[diffRange.Repo], diffRange)
+			}
+		}
+	}
+	if len(stepsByRepo) == 0 {
+		return nil, domain.ErrNoAgentChanges
 	}
 	var diffRanges []domain.DiffRange
-	if scope.BetweenTurns {
-		records := session.BetweenTurns()
-		recordIndex := slices.IndexFunc(records, func(record domain.ChangesBetweenTurns) bool { return record.AfterTurn == scope.Turn })
-		if recordIndex < 0 {
-			return nil, fmt.Errorf("changes after turn %d: %w", scope.Turn, domain.ErrNoSuchTurn)
+	for _, repo := range slices.Sorted(maps.Keys(stepsByRepo)) {
+		repoSteps := stepsByRepo[repo]
+		base := repoSteps[0].From
+		combined, err := session.dependencies.Snapshots.Combine(ctx, repo, base, repoSteps)
+		if err != nil {
+			return nil, err
 		}
-		diffRanges = rangesBetween(records[recordIndex].From, records[recordIndex].To)
-	} else {
-		turns := session.Turns()
-		turnIndex := slices.IndexFunc(turns, func(turn domain.Turn) bool { return turn.Index == scope.Turn })
-		if turnIndex < 0 {
-			return nil, fmt.Errorf("turn %d: %w", scope.Turn, domain.ErrNoSuchTurn)
-		}
-		diffRanges = turnRanges(turns[turnIndex])
-	}
-	if onlyRepo != "" {
-		diffRanges = slices.DeleteFunc(diffRanges, func(diffRange domain.DiffRange) bool { return diffRange.Repo != onlyRepo })
+		diffRanges = append(diffRanges, domain.DiffRange{Repo: repo, From: base, To: combined})
 	}
 	return diffRanges, nil
 }
 
-// turnRanges covers the repos snapshotted both before and after the turn.
-func turnRanges(turn domain.Turn) []domain.DiffRange {
-	return rangesBetween(turn.Before, turn.After)
-}
-
-// rangesBetween covers the repos snapshotted in both sets.
-func rangesBetween(from, to domain.SnapshotSet) []domain.DiffRange {
-	var diffRanges []domain.DiffRange
-	for _, repo := range slices.Sorted(maps.Keys(to)) {
-		fromCommit, recorded := from[repo]
-		if !recorded {
+// peek looks at the worktrees now without keeping the snapshots.
+func (session *session) peek(ctx context.Context, onlyRepo string) (domain.SnapshotSet, error) {
+	snapshots := domain.SnapshotSet{}
+	for _, repo := range session.workspace.Repos {
+		if onlyRepo != "" && repo.Name != onlyRepo {
 			continue
 		}
-		diffRanges = append(diffRanges, domain.DiffRange{Repo: repo, From: fromCommit, To: to[repo]})
+		commit, err := session.dependencies.Snapshots.Peek(ctx, repo)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", repo.Name, err)
+		}
+		snapshots[repo.Name] = commit
 	}
-	return diffRanges
+	return snapshots, nil
 }
 
-// branchRanges runs from each branch's merge base with its repo's default
-// branch to a snapshot taken now.
+// branchRanges run from each branch's merge base with its repo's default
+// branch to now.
 func (session *session) branchRanges(ctx context.Context, onlyRepo string) ([]domain.DiffRange, error) {
 	var diffRanges []domain.DiffRange
 	for _, repo := range session.workspace.Repos {
@@ -118,7 +215,7 @@ func (session *session) branchRanges(ctx context.Context, onlyRepo string) ([]do
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", repo.Name, err)
 		}
-		now, err := session.dependencies.Snapshots.Take(ctx, repo)
+		now, err := session.dependencies.Snapshots.Peek(ctx, repo)
 		if err != nil {
 			return nil, err
 		}
@@ -137,8 +234,4 @@ func (session *session) parseRanges(ctx context.Context, diffRanges []domain.Dif
 		files = append(files, repoFiles...)
 	}
 	return files, nil
-}
-
-func (session *session) turnDiff(ctx context.Context, turn domain.Turn) ([]domain.FileDiff, error) {
-	return session.parseRanges(ctx, turnRanges(turn))
 }

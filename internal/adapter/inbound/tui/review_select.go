@@ -26,11 +26,10 @@ type reviewState struct {
 // pendingComment fixes what the open editor comments on, so a reload of
 // the diff underneath cannot move it.
 type pendingComment struct {
-	file         domain.FileDiff
-	turn         int
-	betweenTurns bool
-	snapshot     string
-	from, to     int
+	file     domain.FileDiff
+	turn     int
+	snapshot string
+	from, to int
 	// agent is the subagent whose edits the comment is on.
 	agent string
 }
@@ -98,8 +97,8 @@ func (chatModel *model) toggleSelection() {
 	state.review.selecting, state.review.anchor = true, state.cursor
 }
 
-// endSelection drops selection and comment, and catches up on a branch
-// reload it held back.
+// endSelection drops selection and comment; requestDiff then catches up
+// on a reload it held back.
 func (chatModel *model) endSelection() {
 	if chatModel.diffPane.review.composing {
 		chatModel.inserting = false
@@ -107,9 +106,6 @@ func (chatModel *model) endSelection() {
 	chatModel.diffPane.review = reviewState{}
 	chatModel.commentInput.Reset()
 	chatModel.commentInput.Blur()
-	if chatModel.diffPane.branchStale {
-		chatModel.advanceBranch()
-	}
 }
 
 // lineSpan maps rows from..to to the file's lines as FileDiff.Lines counts
@@ -174,7 +170,7 @@ func (chatModel *model) startComment() tea.Cmd {
 	}
 	state.linesFocused = true
 	state.review.composing = true
-	state.review.pending = pendingComment{file: file, turn: chatModel.shownTurn(), betweenTurns: chatModel.showsBetween(), snapshot: diff.Snapshot, from: first, to: last, agent: chatModel.agent}
+	state.review.pending = pendingComment{file: file, turn: chatModel.shownTurn(), snapshot: diff.Snapshot, from: first, to: last, agent: chatModel.agent}
 	chatModel.commentInput.Reset()
 	chatModel.inserting = true
 	return chatModel.commentInput.Focus()
@@ -223,7 +219,6 @@ func (chatModel *model) sendComment(body string) {
 		body = fmt.Sprintf("On the edit of your subagent %q: %s", agentName(call), body)
 	}
 	comment, err := domain.NewReviewComment(pending.file, pending.turn, pending.snapshot, pending.from, pending.to, body)
-	comment.BetweenTurns = pending.betweenTurns
 	if err == nil {
 		err = chatModel.chat.SendReview(chatModel.ctx, []domain.ReviewComment{comment}, "")
 	}

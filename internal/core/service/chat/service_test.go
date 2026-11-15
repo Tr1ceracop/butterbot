@@ -130,6 +130,50 @@ type fakeSnapshots struct {
 	diffErr error
 	// noChanges makes every diff empty, as for equal worktrees.
 	noChanges bool
+	kept      []string
+	combined  [][]domain.DiffRange
+	// conflict makes Combine fail as for steps changing the same lines.
+	conflict bool
+}
+
+func (snapshots *fakeSnapshots) keptSnapshots() []string {
+	snapshots.mutex.Lock()
+	defer snapshots.mutex.Unlock()
+	return slices.Clone(snapshots.kept)
+}
+
+func (snapshots *fakeSnapshots) combinedSteps() [][]domain.DiffRange {
+	snapshots.mutex.Lock()
+	defer snapshots.mutex.Unlock()
+	return slices.Clone(snapshots.combined)
+}
+
+func (snapshots *fakeSnapshots) setConflict(conflict bool) {
+	snapshots.mutex.Lock()
+	defer snapshots.mutex.Unlock()
+	snapshots.conflict = conflict
+}
+
+func (snapshots *fakeSnapshots) Peek(ctx context.Context, repo domain.WorkspaceRepo) (string, error) {
+	commit, err := snapshots.Take(ctx, repo)
+	return "peek-" + commit, err
+}
+
+func (snapshots *fakeSnapshots) Keep(_ context.Context, repo, commit string) error {
+	snapshots.mutex.Lock()
+	defer snapshots.mutex.Unlock()
+	snapshots.kept = append(snapshots.kept, repo+":"+commit)
+	return nil
+}
+
+func (snapshots *fakeSnapshots) Combine(_ context.Context, repo, base string, steps []domain.DiffRange) (string, error) {
+	snapshots.mutex.Lock()
+	defer snapshots.mutex.Unlock()
+	if snapshots.conflict {
+		return "", &domain.StepsConflictError{Repo: repo, Paths: []string{"main.go"}}
+	}
+	snapshots.combined = append(snapshots.combined, steps)
+	return fmt.Sprintf("combined-%s-%d", repo, len(steps)), nil
 }
 
 func (snapshots *fakeSnapshots) Take(_ context.Context, repo domain.WorkspaceRepo) (string, error) {
@@ -412,7 +456,6 @@ func TestNewSessionLogsOnceTheAgentNamesIt(t *testing.T) {
 	turn := domain.Turn{
 		Index: 1, Status: domain.TurnSucceeded, CostUSD: 0.5,
 		Before: domain.SnapshotSet{"api": "api-1", "web": "web-2"},
-		After:  domain.SnapshotSet{"api": "api-5", "web": "web-6"},
 		Stats:  &domain.TurnStats{FilesChanged: 2, LinesAdded: 4, LinesRemoved: 2},
 	}
 	expectUpdates(t, chat,
@@ -433,15 +476,15 @@ func TestNewSessionLogsOnceTheAgentNamesIt(t *testing.T) {
 		t.Errorf("turns %+v", turns)
 	}
 
-	files, err := chat.Diff(ctx, port.DiffScope{Turn: 1})
-	if err != nil || len(files) != 2 || files[0].NewPath != "api-1..api-5" || files[1].NewPath != "web-2..web-6" {
-		t.Errorf("turn diff %+v, %v", files, err)
+	files, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 1})
+	if err != nil || len(files) != 2 || files[0].NewPath != "api-1..peek-api-7" || files[1].NewPath != "web-2..peek-web-8" {
+		t.Errorf("latest turn diff %+v, %v; want it to end now", files, err)
 	}
 	files, err = chat.Diff(ctx, port.DiffScope{})
-	if err != nil || len(files) != 2 || files[0].NewPath != "base(/work/api)..api-7" {
+	if err != nil || len(files) != 2 || files[0].NewPath != "base(/work/api)..peek-api-9" {
 		t.Errorf("diff since branching %+v, %v", files, err)
 	}
-	if _, err := chat.Diff(ctx, port.DiffScope{Turn: 9}); !errors.Is(err, domain.ErrNoSuchTurn) {
+	if _, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 9}); !errors.Is(err, domain.ErrNoSuchTurn) {
 		t.Errorf("unknown turn: %v", err)
 	}
 
@@ -650,7 +693,7 @@ func TestCloseLetsTheInterruptedTurnFinish(t *testing.T) {
 		t.Fatal("close hangs")
 	}
 	log := fixture.conversations.log("s1")
-	if recorded, ok := log[len(log)-1].(domain.TurnRecorded); !ok || recorded.Turn.Status != domain.TurnFailed || len(recorded.Turn.After) != 2 {
+	if recorded, ok := log[len(log)-1].(domain.TurnRecorded); !ok || recorded.Turn.Status != domain.TurnFailed || len(recorded.Turn.Before) != 2 {
 		t.Errorf("interrupted turn not recorded: %#v", log)
 	}
 	if fixture.conversations.isLocked("s1") {
@@ -781,10 +824,13 @@ func TestToolCallsAreTimed(t *testing.T) {
 	fixture.agent.events <- domain.ToolResult{ToolUseID: "t1", Kind: domain.ToolCommand, Text: "a", Command: &domain.CommandOutput{Stdout: "a"}}
 	fixture.agent.events <- domain.ToolResult{ToolUseID: "unknown", Text: "b"}
 	expectUpdates(t, chat,
-		domain.EntryAdded{Entry: domain.ToolCalled{ID: "t1", Name: "Bash", Input: map[string]any{"command": "ls"}, Action: listAction, At: testTime.Add(2 * time.Second)}},
+		domain.EntryAdded{Entry: domain.ToolCalled{ID: "t1", Name: "Bash", Input: map[string]any{"command": "ls"}, Action: listAction, At: testTime.Add(2 * time.Second),
+			Before: domain.SnapshotSet{"api": "api-1", "web": "web-2"}}},
 		domain.EntryAdded{Entry: domain.ToolFinished{
 			ToolUseID: "t1", Output: "a", Command: &domain.CommandOutput{Stdout: "a"},
 			Started: testTime.Add(2 * time.Second), Finished: testTime.Add(3 * time.Second),
+			After: domain.SnapshotSet{"api": "api-5", "web": "web-6"},
+			Stats: &domain.TurnStats{FilesChanged: 2, LinesAdded: 4, LinesRemoved: 2},
 		}},
 		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "unknown", Output: "b", Finished: testTime.Add(4 * time.Second)}},
 	)
@@ -842,11 +888,12 @@ func TestRenderedDiffsFollowTheScope(t *testing.T) {
 		}
 	}
 
-	rendered, err := chat.RenderDiff(ctx, port.DiffScope{Turn: 1}, port.DiffTarget{})
-	if err != nil || len(rendered) != 1 || rendered[0].Files[0].NewPath != "api-1..api-5" {
+	turnScope := port.DiffScope{Kind: port.ScopeTurn, Turn: 1}
+	rendered, err := chat.RenderDiff(ctx, turnScope, port.DiffTarget{})
+	if err != nil || len(rendered) != 1 || rendered[0].Files[0].NewPath != "api-1..peek-api-7" {
 		t.Errorf("turn diff %+v, %v", rendered, err)
 	}
-	wantRanges := []domain.DiffRange{{Repo: "api", From: "api-1", To: "api-5"}, {Repo: "web", From: "web-2", To: "web-6"}}
+	wantRanges := []domain.DiffRange{{Repo: "api", From: "api-1", To: "peek-api-7"}, {Repo: "web", From: "web-2", To: "peek-web-8"}}
 	if got := fixture.renderer.takeRanges(); !reflect.DeepEqual(got, wantRanges) {
 		t.Errorf("turn ranges %+v", got)
 	}
@@ -855,26 +902,26 @@ func TestRenderedDiffsFollowTheScope(t *testing.T) {
 	if err != nil || len(rendered) != 1 {
 		t.Errorf("branch diff %+v, %v", rendered, err)
 	}
-	wantRanges = []domain.DiffRange{{Repo: "api", From: "base(/work/api)", To: "api-7", Path: "main.go"}}
+	wantRanges = []domain.DiffRange{{Repo: "api", From: "base(/work/api)", To: "peek-api-9", Path: "main.go"}}
 	if got := fixture.renderer.takeRanges(); !reflect.DeepEqual(got, wantRanges) {
 		t.Errorf("branch ranges %+v", got)
 	}
 
-	if _, err := chat.RenderDiff(ctx, port.DiffScope{Turn: 9}, port.DiffTarget{}); !errors.Is(err, domain.ErrNoSuchTurn) {
+	if _, err := chat.RenderDiff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 9}, port.DiffTarget{}); !errors.Is(err, domain.ErrNoSuchTurn) {
 		t.Errorf("unknown turn: %v", err)
 	}
-	if _, err := chat.RenderDiff(ctx, port.DiffScope{Turn: 1}, port.DiffTarget{Path: "main.go"}); err == nil {
+	if _, err := chat.RenderDiff(ctx, turnScope, port.DiffTarget{Path: "main.go"}); err == nil {
 		t.Error("a path without a repo is accepted")
 	}
 
-	command, err := chat.HostDiffView(ctx, port.DiffScope{Turn: 1}, port.DiffTarget{Repo: "web", Path: "app.ts"}, true)
-	if want := []string{"git", "diff", "web-2", "web-6", "--", "app.ts", "side-by-side"}; err != nil || !slices.Equal(command.Argv, want) || command.Dir != "web" {
+	command, err := chat.HostDiffView(ctx, turnScope, port.DiffTarget{Repo: "web", Path: "app.ts"}, true)
+	if want := []string{"git", "diff", "web-2", "peek-web-10", "--", "app.ts", "side-by-side"}; err != nil || !slices.Equal(command.Argv, want) || command.Dir != "web" {
 		t.Errorf("host view %+v, %v", command, err)
 	}
-	if _, err := chat.HostDiffView(ctx, port.DiffScope{Turn: 1}, port.DiffTarget{}, false); err == nil {
+	if _, err := chat.HostDiffView(ctx, turnScope, port.DiffTarget{}, false); err == nil {
 		t.Error("a host view without a repo is accepted")
 	}
-	if _, err := chat.HostDiffView(ctx, port.DiffScope{Turn: 1}, port.DiffTarget{Repo: "docs"}, false); err == nil {
+	if _, err := chat.HostDiffView(ctx, turnScope, port.DiffTarget{Repo: "docs"}, false); err == nil {
 		t.Error("a host view of an unknown repo is accepted")
 	}
 
@@ -922,7 +969,7 @@ func TestKillStopsTheAgentAtOnceAndRecordsTheTurnAsStopped(t *testing.T) {
 	}
 	log := fixture.conversations.log("s1")
 	recorded, ok := log[len(log)-1].(domain.TurnRecorded)
-	if !ok || recorded.Turn.Status != domain.TurnFailed || recorded.Turn.Index != 1 || len(recorded.Turn.After) != 2 {
+	if !ok || recorded.Turn.Status != domain.TurnFailed || recorded.Turn.Index != 1 || len(recorded.Turn.Before) != 2 {
 		t.Errorf("killed turn not recorded as stopped: %#v", log)
 	}
 	if fixture.conversations.isLocked("s1") {
@@ -973,7 +1020,6 @@ func TestAgentStartsATurnOfItsOwn(t *testing.T) {
 	turn := domain.Turn{
 		Index: 1, ByAgent: true, Status: domain.TurnSucceeded,
 		Before: domain.SnapshotSet{"api": "api-1", "web": "web-2"},
-		After:  domain.SnapshotSet{"api": "api-3", "web": "web-4"},
 		Stats:  &domain.TurnStats{FilesChanged: 2, LinesAdded: 4, LinesRemoved: 2},
 	}
 	expectUpdates(t, chat,
@@ -1006,7 +1052,7 @@ func TestMessageSentAsTheAgentBeginsItsOwnTurnWaitsForTheNextTurn(t *testing.T) 
 	expectNothingSent(t, fixture.agent)
 
 	fixture.agent.events <- domain.TurnBegan{}
-	subagentCall := domain.ToolUse{ID: "sub1", Name: "Read", ParentToolUseID: "agent1"}
+	subagentCall := domain.ToolUse{ID: "sub1", Name: "Read", ParentToolUseID: "agent1", Action: domain.ToolAction{Kind: domain.ToolRead}}
 	fixture.agent.events <- subagentCall
 	fixture.agent.events <- domain.TaskChanged{Task: domain.Task{ID: "task1", ToolUseID: "agent1", Kind: domain.TaskSubagent, Status: domain.TaskCompleted}}
 	fixture.agent.events <- domain.TextDelta{Text: "the subagent is done"}
@@ -1038,95 +1084,63 @@ func TestMessageSentAsTheAgentBeginsItsOwnTurnWaitsForTheNextTurn(t *testing.T) 
 	}
 }
 
-func TestChangesBetweenTurnsAreRecorded(t *testing.T) {
+func TestTurnRunsToTheNextTurnsStart(t *testing.T) {
 	fixture := newFixture()
 	ctx := context.Background()
 	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runTurn := func() {
-		fixture.agent.events <- domain.TurnBegan{}
-		fixture.agent.events <- domain.TurnEnded{Status: domain.TurnSucceeded}
-	}
-	runTurn()
+	fixture.agent.events <- domain.TurnBegan{}
+	fixture.agent.events <- domain.TurnEnded{Status: domain.TurnSucceeded}
 	updatesUntil(t, chat, isTurnRecorded)
-
-	running := domain.Task{ID: "task1", RunID: "run1", ToolUseID: "agent1", Kind: domain.TaskSubagent, Status: domain.TaskRunning, Description: "write docs"}
-	finished := running
-	finished.Status, finished.Report = domain.TaskCompleted, "done"
-	fixture.agent.events <- domain.TaskChanged{Task: running}
-	fixture.agent.events <- domain.TaskChanged{Task: finished}
-	expectUpdates(t, chat,
-		domain.EntryAdded{Entry: domain.TaskUpdated{Task: running, At: testTime}},
-		domain.TasksChanged{Running: []domain.Task{running}},
-		domain.EntryAdded{Entry: domain.TaskUpdated{Task: finished, At: testTime}},
-		domain.TasksChanged{Running: []domain.Task{}},
-	)
-
-	runTurn()
-	afterBackground := domain.ChangesBetweenTurns{
-		AfterTurn:  1,
-		From:       domain.SnapshotSet{"api": "api-3", "web": "web-4"},
-		To:         domain.SnapshotSet{"api": "api-5", "web": "web-6"},
-		Background: true,
-		Stats:      &domain.TurnStats{FilesChanged: 2, LinesAdded: 4, LinesRemoved: 2},
-	}
-	updates := updatesUntil(t, chat, isTurnRecorded)
-	if !reflect.DeepEqual(updates[0], domain.EntryAdded{Entry: afterBackground}) || !reflect.DeepEqual(updates[1], domain.TurnStarted{Index: 2, ByAgent: true}) {
-		t.Errorf("updates %#v", updates)
+	if running := chat.RunningTurn(); running != 0 {
+		t.Errorf("running turn %d between turns", running)
 	}
 
-	fixture.snapshots.setNoChanges(true)
-	runTurn()
-	updates = updatesUntil(t, chat, isTurnRecorded)
-	if !reflect.DeepEqual(updates[0], domain.TurnStarted{Index: 3, ByAgent: true}) {
-		t.Errorf("unchanged worktrees recorded changes: %#v", updates)
+	fixture.agent.events <- domain.TurnBegan{}
+	fixture.agent.events <- domain.AgentText{Text: "on it"}
+	updatesUntil(t, chat, func(update domain.ChatUpdate) bool { _, started := update.(domain.TurnStarted); return started })
+	if running := chat.RunningTurn(); running != 2 {
+		t.Errorf("running turn %d, want 2", running)
 	}
-
-	fixture.snapshots.setNoChanges(false)
-	runTurn()
-	updates = updatesUntil(t, chat, isTurnRecorded)
-	byHand, ok := updates[0].(domain.EntryAdded).Entry.(domain.ChangesBetweenTurns)
-	if !ok || byHand.AfterTurn != 3 || byHand.Background {
-		t.Errorf("changes without a task %#v", updates[0])
+	files, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 1})
+	if err != nil || len(files) != 2 || files[0].NewPath != "api-1..api-5" {
+		t.Errorf("turn 1 diff %+v, %v; want it to end at turn 2's start", files, err)
 	}
-
-	if records := chat.BetweenTurns(); len(records) != 2 || !reflect.DeepEqual(records[0], afterBackground) || records[1].AfterTurn != 3 {
-		t.Errorf("between turns %+v", records)
+	fixture.renderer.takeRanges()
+	for range 2 {
+		if _, err := chat.RenderDiff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 1}, port.DiffTarget{}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	files, err := chat.Diff(ctx, port.DiffScope{Turn: 1, BetweenTurns: true})
-	if err != nil || len(files) != 2 || files[0].NewPath != "api-3..api-5" || files[1].NewPath != "web-4..web-6" {
-		t.Errorf("between turns diff %+v, %v", files, err)
+	if rendered := fixture.renderer.takeRanges(); len(rendered) != 2 {
+		t.Errorf("rendered %v; want each range rendered once", rendered)
 	}
-	if _, err := chat.Diff(ctx, port.DiffScope{Turn: 2, BetweenTurns: true}); !errors.Is(err, domain.ErrNoSuchTurn) {
-		t.Errorf("no changes after turn 2: %v", err)
+	files, err = chat.Diff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 2})
+	if err != nil || len(files) != 2 || files[0].NewPath != "api-5..peek-api-7" {
+		t.Errorf("running turn diff %+v, %v; want it to end now", files, err)
 	}
+	fixture.agent.events <- domain.TurnEnded{Status: domain.TurnSucceeded}
+	updatesUntil(t, chat, isTurnRecorded)
 	if err := closeChat(t, chat); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestResumedSessionComparesWithTheLastTurnOfTheHistory(t *testing.T) {
+func TestResumedSessionTurnRunsToTheNewTurn(t *testing.T) {
 	fixture := newFixture()
 	fixture.conversations.sessions = []string{"s1"}
-	earlier := domain.ChangesBetweenTurns{AfterTurn: 2, From: domain.SnapshotSet{"api": "api-a"}, To: domain.SnapshotSet{"api": "api-b"}}
 	fixture.conversations.logs["s1"] = []domain.ChatEntry{
 		domain.UserComments{Comments: []domain.ReviewComment{{ID: "c1"}, {ID: "c2"}}},
-		domain.TurnRecorded{Turn: domain.Turn{Index: 2}},
-		earlier,
-		domain.TurnRecorded{Turn: domain.Turn{Index: 3, After: domain.SnapshotSet{"api": "api-old", "web": "web-old"}}},
+		domain.TurnRecorded{Turn: domain.Turn{Index: 3, Before: domain.SnapshotSet{"api": "api-old", "web": "web-old"}}},
 	}
 	ctx := context.Background()
 	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if records := chat.BetweenTurns(); !reflect.DeepEqual(records, []domain.ChangesBetweenTurns{earlier}) {
-		t.Errorf("between turns from history %+v", records)
-	}
-
-	comment := domain.ReviewComment{Repo: "api", Path: "x.go", Body: "why?"}
+	comment := domain.ReviewComment{Repo: "api", Path: "x.go", Body: "why?", Snapshot: "peek-api-9"}
 	if err := chat.SendReview(ctx, []domain.ReviewComment{comment}, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -1134,15 +1148,124 @@ func TestResumedSessionComparesWithTheLastTurnOfTheHistory(t *testing.T) {
 	expectSent(t, fixture.agent, domain.RenderForAgent([]domain.ReviewComment{comment}, ""))
 	takeUp(fixture.agent)
 	expectUpdates(t, chat,
-		domain.EntryAdded{Entry: domain.ChangesBetweenTurns{
-			AfterTurn: 3,
-			From:      domain.SnapshotSet{"api": "api-old", "web": "web-old"},
-			To:        domain.SnapshotSet{"api": "api-1", "web": "web-2"},
-			Stats:     &domain.TurnStats{FilesChanged: 2, LinesAdded: 4, LinesRemoved: 2},
-		}},
 		domain.EntryAdded{Entry: domain.UserComments{Comments: []domain.ReviewComment{comment}, At: testTime}},
 		domain.TurnStarted{Index: 4},
 	)
+	if kept := fixture.snapshots.keptSnapshots(); !reflect.DeepEqual(kept, []string{"api:peek-api-9"}) {
+		t.Errorf("kept %v, want the commented snapshot", kept)
+	}
+	files, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 3})
+	if err != nil || len(files) != 2 || files[0].NewPath != "api-old..api-1" {
+		t.Errorf("history turn diff %+v, %v", files, err)
+	}
+	fixture.agent.events <- domain.TurnEnded{}
+	updatesUntil(t, chat, isTurnRecorded)
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestToolCallsThatMayChangeFilesAreSnapshotted(t *testing.T) {
+	fixture := newFixture()
+	ctx := context.Background()
+	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.agent.events <- domain.TurnBegan{}
+	fixture.agent.events <- domain.ToolUse{ID: "read1", Name: "Read", Action: domain.ToolAction{Kind: domain.ToolRead}}
+	fixture.agent.events <- domain.ToolResult{ToolUseID: "read1"}
+	fixture.agent.events <- domain.ToolUse{ID: "bash1", Name: "Bash", Action: domain.ToolAction{Kind: domain.ToolCommand}}
+	var called domain.ToolCalled
+	for _, update := range updatesUntil(t, chat, func(update domain.ChatUpdate) bool {
+		added, ok := update.(domain.EntryAdded)
+		called, ok = added.Entry.(domain.ToolCalled)
+		return ok && called.ID == "bash1"
+	}) {
+		if added, ok := update.(domain.EntryAdded); ok {
+			if read, ok := added.Entry.(domain.ToolCalled); ok && read.ID == "read1" && read.Before != nil {
+				t.Errorf("read snapshotted: %+v", read)
+			}
+		}
+	}
+	if !reflect.DeepEqual(called.Before, domain.SnapshotSet{"api": "api-1", "web": "web-2"}) {
+		t.Errorf("command before %v; want the turn's start, the newest snapshot", called.Before)
+	}
+	files, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeToolCall, ToolUseID: "bash1"})
+	if err != nil || len(files) != 2 || files[0].NewPath != "api-1..peek-api-3" {
+		t.Errorf("running call diff %+v, %v; want it to end now", files, err)
+	}
+
+	fixture.agent.events <- domain.ToolResult{ToolUseID: "bash1"}
+	var finished domain.ToolFinished
+	updatesUntil(t, chat, func(update domain.ChatUpdate) bool {
+		added, _ := update.(domain.EntryAdded)
+		var ok bool
+		finished, ok = added.Entry.(domain.ToolFinished)
+		return ok && finished.ToolUseID == "bash1"
+	})
+	if !reflect.DeepEqual(finished.After, domain.SnapshotSet{"api": "api-5", "web": "web-6"}) {
+		t.Errorf("command after %v", finished.After)
+	}
+	if finished.Stats == nil || *finished.Stats != (domain.TurnStats{FilesChanged: 2, LinesAdded: 4, LinesRemoved: 2}) {
+		t.Errorf("command stats %+v", finished.Stats)
+	}
+	files, err = chat.Diff(ctx, port.DiffScope{Kind: port.ScopeToolCall, ToolUseID: "bash1"})
+	if err != nil || len(files) != 2 || files[0].NewPath != "api-1..api-5" {
+		t.Errorf("call diff %+v, %v", files, err)
+	}
+	if _, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeToolCall, ToolUseID: "read1"}); !errors.Is(err, domain.ErrNoSuchToolCall) {
+		t.Errorf("read call diff: %v", err)
+	}
+	fixture.agent.events <- domain.TurnEnded{}
+	updatesUntil(t, chat, isTurnRecorded)
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentScopeCombinesTheAgentsOwnSteps(t *testing.T) {
+	fixture := newFixture()
+	ctx := context.Background()
+	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.agent.events <- domain.TurnBegan{}
+	call := func(toolUseID, parent string) {
+		fixture.agent.events <- domain.ToolUse{ID: toolUseID, ParentToolUseID: parent, Action: domain.ToolAction{Kind: domain.ToolEdit}}
+		fixture.agent.events <- domain.ToolResult{ToolUseID: toolUseID, ParentToolUseID: parent}
+	}
+	fixture.agent.events <- domain.ToolUse{ID: "agent1", Action: domain.ToolAction{Kind: domain.ToolSubagent}}
+	call("edit1", "")
+	call("sub1", "agent1")
+	call("edit2", "")
+	fixture.agent.events <- domain.ToolResult{ToolUseID: "agent1"}
+	updatesUntil(t, chat, func(update domain.ChatUpdate) bool {
+		added, _ := update.(domain.EntryAdded)
+		finished, ok := added.Entry.(domain.ToolFinished)
+		return ok && finished.ToolUseID == "agent1"
+	})
+
+	files, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeAgent})
+	if err != nil || len(files) != 2 || files[0].NewPath != "api-1..combined-api-2" {
+		t.Errorf("main agent diff %+v, %v", files, err)
+	}
+	want := [][]domain.DiffRange{
+		{{Repo: "api", From: "api-1", To: "api-3"}, {Repo: "api", From: "api-5", To: "api-7"}},
+		{{Repo: "web", From: "web-2", To: "web-4"}, {Repo: "web", From: "web-6", To: "web-8"}},
+	}
+	if combined := fixture.snapshots.combinedSteps(); !reflect.DeepEqual(combined, want) {
+		t.Errorf("combined %v, want the main agent's own edits only", combined)
+	}
+	if _, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeAgent, Agent: "nobody"}); !errors.Is(err, domain.ErrNoAgentChanges) {
+		t.Errorf("agent without steps: %v", err)
+	}
+	fixture.snapshots.setConflict(true)
+	var conflict *domain.StepsConflictError
+	if _, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeAgent, Agent: "agent1"}); !errors.As(err, &conflict) {
+		t.Errorf("conflicting steps: %v", err)
+	}
 	fixture.agent.events <- domain.TurnEnded{}
 	updatesUntil(t, chat, isTurnRecorded)
 	if err := closeChat(t, chat); err != nil {
@@ -1318,8 +1441,8 @@ func TestTakenMessageKeepsTheSnapshotFromItsSending(t *testing.T) {
 	takeUp(fixture.agent)
 	fixture.agent.events <- domain.TurnEnded{}
 	updatesUntil(t, chat, isTurnRecorded)
-	if turns := chat.Turns(); turns[0].Before["api"] != "api-1" || turns[0].After["api"] != "api-5" {
-		t.Errorf("turn before %v, after %v; want the send-time snapshot api-1", turns[0].Before, turns[0].After)
+	if turns := chat.Turns(); turns[0].Before["api"] != "api-1" {
+		t.Errorf("turn before %v; want the send-time snapshot api-1", turns[0].Before)
 	}
 	if err := closeChat(t, chat); err != nil {
 		t.Fatal(err)

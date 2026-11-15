@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
@@ -30,6 +31,10 @@ const (
 	inputFrameHeight = 3
 
 	inputPlaceholder = "Message the agent…"
+
+	// liveRefreshInterval reloads a shown diff that ends at the worktree,
+	// which the agent's commands may change without a call finishing.
+	liveRefreshInterval = 5 * time.Second
 )
 
 var (
@@ -93,6 +98,10 @@ type model struct {
 	markdown map[string]string
 
 	diffPane changesState
+	// calls follows every call's snapshots, shared by copies like changes.
+	calls *callLog
+	// liveInterval is how often a diff ending now is reloaded.
+	liveInterval time.Duration
 	// diffs caches the Changes tab's loads and commented its marked lines;
 	// like changes, shared by copies and written only by Update.
 	diffs        map[diffKey]*loadedDiff
@@ -139,7 +148,8 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 		input:        input,
 		changes:      map[string]*renderedChange{},
 		markdown:     map[string]string{},
-		diffPane:     changesState{scope: changesScope{latest: true}},
+		calls:        newCallLog(),
+		liveInterval: liveRefreshInterval,
 		diffs:        map[diffKey]*loadedDiff{},
 		commented:    map[lineMark]bool{},
 		commentInput: newCommentInput(),
@@ -151,6 +161,7 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 	}
 	for _, entry := range chat.History() {
 		chatModel.transcript.add(entry)
+		chatModel.calls.add(entry)
 		if comments, isReview := entry.(domain.UserComments); isReview {
 			chatModel.markComments(comments.Comments)
 		}
@@ -170,7 +181,8 @@ func (chatModel model) Init() tea.Cmd {
 func (chatModel model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	updated, cmd := chatModel.update(msg)
 	next := updated.(model)
-	return next, tea.Batch(cmd, next.requestChange(), next.requestPermissionPreview(), next.requestDiff())
+	cmd = tea.Batch(cmd, next.requestChange(), next.requestPermissionPreview(), next.requestDiff(), next.scheduleLiveTick())
+	return next, cmd
 }
 
 func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -180,10 +192,11 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		chatModel.layout(false)
 		return chatModel, nil
 	case diffLoadedMsg:
-		if loaded, requested := chatModel.diffs[msg.key]; requested && loaded.pending {
-			chatModel.diffs[msg.key] = &loadedDiff{diffs: msg.diffs, err: msg.err}
-		}
+		chatModel.diffLoaded(msg)
 		chatModel.layout(false)
+		return chatModel, nil
+	case liveTickMsg:
+		chatModel.liveTick()
 		return chatModel, nil
 	case hostViewMsg:
 		return chatModel, chatModel.runHostView(msg)
@@ -392,6 +405,7 @@ func (chatModel *model) send() {
 func (chatModel *model) apply(update domain.ChatUpdate) {
 	switch update := update.(type) {
 	case domain.EntryAdded:
+		chatModel.calls.add(update.Entry)
 		switch entry := update.Entry.(type) {
 		case domain.AgentReply:
 			if entry.ParentToolUseID == "" {
@@ -402,6 +416,10 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 			chatModel.thinking = false
 			chatModel.streaming = ""
 			chatModel.turnRecorded(entry.Turn)
+		case domain.ToolFinished:
+			if call, known := chatModel.transcript.calls[entry.ToolUseID]; !known || call.kind().ChangesFiles() {
+				chatModel.refreshLive()
+			}
 		case domain.UserComments:
 			chatModel.markComments(entry.Comments)
 		}
@@ -416,6 +434,8 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 	case domain.TurnStarted:
 		chatModel.busy, chatModel.turn = true, update.Index
 		chatModel.awaitingTurn = false
+		chatModel.pinUnderSelection()
+		chatModel.refreshLive()
 	case domain.TasksChanged:
 		chatModel.runningTasks = update.Running
 	case domain.PermissionAsked:
@@ -692,9 +712,25 @@ func (chatModel model) paneKeys() []string {
 		}
 		return append(keys, "esc back")
 	}
-	keys := []string{"j/k select", "enter full screen"}
-	if call != nil && call.isSubagent() {
-		keys[1] = "enter open agent"
+	keys := []string{"j/k select"}
+	if call != nil && chatModel.agent == "" && chatModel.calls.changedFiles(call.called.ID) {
+		keys = append(keys, "d changes")
+	}
+	keys = append(keys, "f changed only")
+	if chatModel.pane.changedOnly {
+		keys[len(keys)-1] = "f all calls"
+	}
+	if chatModel.agent == "" {
+		keys = append(keys, "s with subagents")
+		if chatModel.pane.subagentCalls {
+			keys[len(keys)-1] = "s main agent only"
+		}
+	}
+	switch {
+	case call != nil && call.isSubagent():
+		keys = append(keys, "enter open agent")
+	default:
+		keys = append(keys, "enter full screen")
 	}
 	if call != nil {
 		if call.isSubagent() && len(call.subagentCalls) > 0 {

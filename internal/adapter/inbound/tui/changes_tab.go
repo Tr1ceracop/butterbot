@@ -2,9 +2,11 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -17,38 +19,38 @@ import (
 // in front of each diff row.
 const diffGutterWidth = 2
 
-// changesScope picks the Changes tab's diff: the whole branch, one turn,
-// or the changes after a turn, before the next (between).
+// changesScope picks the Changes tab's diff, see port.DiffScope. A turn
+// scope with latest follows the newest turn, a running one included; turn
+// keeps the turn it showed last.
 type changesScope struct {
-	branch bool
-	// latest shows the newest turn, also after another one is recorded.
-	latest  bool
-	turn    int
-	between bool
+	kind      port.DiffScopeKind
+	latest    bool
+	turn      int
+	toolUseID string
+	agent     string
 }
 
-// diffKey names one load of a scope's diff. A turn's diff never changes;
-// the branch's and a subagent's do, so their loads are told apart by
-// generation.
+// diffKey names a load of the tab's diff.
 type diffKey struct {
-	turn       int
-	between    bool
+	scope port.DiffScope
+	// agent is the subagent whose own edits the tab shows; generation
+	// counts its calls, so new ones lay its edits out again.
+	agent      string
 	generation int
-	// agent is the subagent whose own edits the tab shows.
-	agent string
 }
 
-// diffStop is a diff the tab steps through: a turn's, or the changes
-// between it and the next.
-type diffStop struct {
-	turn    int
-	between bool
-}
-
+// loadedDiff keeps its diffs while it loads again, so a reload does not
+// flicker. pending is a first load under way, loading a reload, and
+// outdated asks for one.
 type loadedDiff struct {
-	pending bool
-	diffs   []domain.RenderedDiff
-	err     error
+	pending  bool
+	loading  bool
+	outdated bool
+	// live marks a diff that may still change: its scope ended at the
+	// worktree when it was taken, or it is an agent's, which grows.
+	live  bool
+	diffs []domain.RenderedDiff
+	err   error
 }
 
 type diffLoadedMsg struct {
@@ -57,13 +59,15 @@ type diffLoadedMsg struct {
 	err   error
 }
 
+// liveTickMsg reloads a shown diff that ends at the worktree.
+type liveTickMsg struct{}
+
 // changesState is the Changes tab's state; files are selected by repo and
 // path, so the selection survives reloads.
 type changesState struct {
-	scope            changesScope
-	branchGeneration int
-	// branchStale defers a reload of the branch while lines are selected.
-	branchStale  bool
+	scope changesScope
+	// ticking is set while a liveTickMsg is on its way.
+	ticking      bool
 	selectedRepo string
 	selectedPath string
 	// selectedIndex tells apart rows of the same file, as a subagent's
@@ -88,112 +92,172 @@ type changeRow struct {
 	fileIndex int
 }
 
-// shownTurn is the turn index the scope shows, 0 for the branch or when
+// newestTurn is the running turn, else the last recorded one; 0 for none.
+func (chatModel model) newestTurn() int {
+	if running := chatModel.chat.RunningTurn(); running > 0 {
+		return running
+	}
+	if turns := chatModel.chat.Turns(); len(turns) > 0 {
+		return turns[len(turns)-1].Index
+	}
+	return 0
+}
+
+// turnStops are the turns [ and ] step through, the running one last.
+func (chatModel model) turnStops() []int {
+	var indices []int
+	for _, turn := range chatModel.chat.Turns() {
+		indices = append(indices, turn.Index)
+	}
+	if running := chatModel.chat.RunningTurn(); running > 0 && !slices.Contains(indices, running) {
+		indices = append(indices, running)
+	}
+	return indices
+}
+
+// callStops are the calls [ and ] step through, in the order they started:
+// those that changed files or run, a subagent's only while the Tools tab
+// mixes them in.
+func (chatModel model) callStops() []string {
+	var stops []string
+	for _, toolUseID := range chatModel.calls.order {
+		if !chatModel.calls.changedFiles(toolUseID) {
+			continue
+		}
+		if call, _ := chatModel.calls.snapshots.Call(toolUseID); call.Agent == "" || chatModel.pane.subagentCalls {
+			stops = append(stops, toolUseID)
+		}
+	}
+	return stops
+}
+
+// shownTurn is the turn index the scope shows, 0 for other scopes or when
 // there are no turns yet.
 func (chatModel model) shownTurn() int {
 	scope := chatModel.diffPane.scope
-	if scope.branch || chatModel.agent != "" {
+	if scope.kind != port.ScopeTurn || chatModel.agent != "" {
 		return 0
 	}
 	if scope.latest {
-		if turns := chatModel.chat.Turns(); len(turns) > 0 {
-			return turns[len(turns)-1].Index
-		}
-		return 0
+		return chatModel.newestTurn()
 	}
 	return scope.turn
 }
 
-// showsBetween tells whether the tab shows the changes after shownTurn,
-// before the next turn.
-func (chatModel model) showsBetween() bool {
-	scope := chatModel.diffPane.scope
-	return scope.between && !scope.branch && !scope.latest && chatModel.agent == ""
+// ownEdits tells whether the tab lays a subagent's edits out from its
+// calls: it has no snapshotted calls, e.g. in a session logged without them.
+func (chatModel model) ownEdits() bool {
+	if chatModel.agent == "" {
+		return false
+	}
+	for _, toolUseID := range chatModel.calls.order {
+		if call, known := chatModel.calls.snapshots.Call(toolUseID); known && call.Agent == chatModel.agent {
+			return false
+		}
+	}
+	return true
+}
+
+// viewScope is the scope the tab shows: a subagent's view shows the
+// subagent's changes.
+func (chatModel model) viewScope() changesScope {
+	if chatModel.agent != "" {
+		return changesScope{kind: port.ScopeAgent, agent: chatModel.agent}
+	}
+	return chatModel.diffPane.scope
 }
 
 func (chatModel model) shownScope() port.DiffScope {
-	return port.DiffScope{Turn: chatModel.shownTurn(), BetweenTurns: chatModel.showsBetween()}
+	scope := chatModel.viewScope()
+	switch scope.kind {
+	case port.ScopeTurn:
+		return port.DiffScope{Kind: port.ScopeTurn, Turn: chatModel.shownTurn()}
+	case port.ScopeToolCall:
+		return port.DiffScope{Kind: port.ScopeToolCall, ToolUseID: scope.toolUseID}
+	case port.ScopeAgent:
+		return port.DiffScope{Kind: port.ScopeAgent, Agent: scope.agent}
+	}
+	return port.DiffScope{Kind: port.ScopeBranch}
 }
 
-// diffStops lists the turns and the changes between them in log order.
-func (chatModel model) diffStops() []diffStop {
-	var stops []diffStop
-	for _, turn := range chatModel.chat.Turns() {
-		stops = append(stops, diffStop{turn: turn.Index})
+// scopeEndsNow tells whether the shown diff ends at the worktree, so the
+// agent's work changes it.
+func (chatModel model) scopeEndsNow() bool {
+	if chatModel.agent != "" {
+		call := chatModel.transcript.agentCall(chatModel.agent)
+		return !chatModel.ownEdits() && call != nil && call.subagentRunning()
 	}
-	for _, between := range chatModel.chat.BetweenTurns() {
-		stops = append(stops, diffStop{turn: between.AfterTurn, between: true})
+	scope := chatModel.diffPane.scope
+	switch scope.kind {
+	case port.ScopeBranch:
+		return true
+	case port.ScopeTurn:
+		turnIndex := chatModel.shownTurn()
+		return turnIndex > 0 && turnIndex == chatModel.newestTurn()
+	case port.ScopeToolCall:
+		call, known := chatModel.calls.snapshots.Call(scope.toolUseID)
+		return known && !call.Finished()
 	}
-	slices.SortStableFunc(stops, func(first, second diffStop) int {
-		if first.turn != second.turn {
-			return first.turn - second.turn
-		}
-		if first.between == second.between {
-			return 0
-		}
-		if second.between {
-			return -1
-		}
-		return 1
-	})
-	return stops
+	return false
+}
+
+// scopeGrows tells whether the shown diff may change as calls finish.
+func (chatModel model) scopeGrows() bool {
+	return chatModel.scopeEndsNow() || (!chatModel.ownEdits() && chatModel.viewScope().kind == port.ScopeAgent)
 }
 
 // diffKey is the load the tab shows; false when there is nothing to load,
 // and emptyReason then says why.
 func (chatModel model) diffKey() (diffKey, bool) {
-	if chatModel.agent != "" {
+	if chatModel.ownEdits() {
 		return diffKey{agent: chatModel.agent, generation: chatModel.agentChangeCount(chatModel.agent)}, true
 	}
-	if chatModel.diffPane.scope.branch {
-		return diffKey{generation: chatModel.diffPane.branchGeneration}, true
-	}
-	turnIndex := chatModel.shownTurn()
-	if turnIndex == 0 || chatModel.emptyReason() != "" {
+	if chatModel.emptyReason() != "" {
 		return diffKey{}, false
 	}
-	return diffKey{turn: turnIndex, between: chatModel.showsBetween()}, true
+	return diffKey{scope: chatModel.shownScope()}, true
 }
 
-// emptyReason explains a turn scope that has no diff to load.
+// emptyReason explains a scope that has no diff to load.
 func (chatModel model) emptyReason() string {
-	if chatModel.diffPane.scope.branch || chatModel.agent != "" {
+	if chatModel.ownEdits() {
 		return ""
 	}
-	turnIndex := chatModel.shownTurn()
-	if turnIndex == 0 {
-		return "No turns yet. t shows the branch."
-	}
-	if chatModel.showsBetween() {
-		betweens := chatModel.chat.BetweenTurns()
-		position := slices.IndexFunc(betweens, func(between domain.ChangesBetweenTurns) bool { return between.AfterTurn == turnIndex })
-		switch {
-		case position < 0:
-			return fmt.Sprintf("The changes after turn %d are unknown.", turnIndex)
-		case !overlap(betweens[position].From, betweens[position].To):
-			return fmt.Sprintf("The changes after turn %d have no snapshots.", turnIndex)
+	scope := chatModel.viewScope()
+	switch scope.kind {
+	case port.ScopeTurn:
+		turnIndex := chatModel.shownTurn()
+		if turnIndex == 0 {
+			return "No turns yet. t shows another scope."
 		}
-		return ""
-	}
-	turns := chatModel.chat.Turns()
-	position := slices.IndexFunc(turns, func(turn domain.Turn) bool { return turn.Index == turnIndex })
-	if position < 0 {
-		return fmt.Sprintf("Turn %d is unknown.", turnIndex)
-	}
-	if !overlap(turns[position].Before, turns[position].After) {
-		return fmt.Sprintf("Turn %d has no snapshots: its changes are unknown.", turnIndex)
+		turns := chatModel.chat.Turns()
+		position := slices.IndexFunc(turns, func(turn domain.Turn) bool { return turn.Index == turnIndex })
+		if position >= 0 && len(turns[position].Before) == 0 {
+			return fmt.Sprintf("Turn %d has no snapshots: its changes are unknown.", turnIndex)
+		}
+		if position < 0 && turnIndex != chatModel.chat.RunningTurn() {
+			return fmt.Sprintf("Turn %d is unknown.", turnIndex)
+		}
+	case port.ScopeToolCall:
+		if scope.toolUseID == "" {
+			return "No tool call changed files yet. t shows another scope."
+		}
+		if _, known := chatModel.calls.snapshots.Call(scope.toolUseID); !known {
+			return chatModel.callLabel(scope.toolUseID) + " has no snapshots: its changes are unknown."
+		}
+	case port.ScopeAgent:
+		agents := chatModel.calls.snapshots.Agents()
+		switch {
+		case slices.Contains(agents, scope.agent):
+		case len(agents) == 0 && chatModel.agent == "":
+			return "No agent changed files yet. t shows another scope."
+		case chatModel.scopeEndsNow():
+			return capitalized(chatModel.agentLabel(scope.agent)) + " changed no files so far."
+		default:
+			return capitalized(chatModel.agentLabel(scope.agent)) + " changed no files."
+		}
 	}
 	return ""
-}
-
-// overlap tells whether some repo has snapshots on both sides.
-func overlap(before, after domain.SnapshotSet) bool {
-	for repo := range after {
-		if _, recorded := before[repo]; recorded {
-			return true
-		}
-	}
-	return false
 }
 
 func (chatModel model) shownDiff() *loadedDiff {
@@ -204,7 +268,8 @@ func (chatModel model) shownDiff() *loadedDiff {
 	return chatModel.diffs[key]
 }
 
-// requestDiff loads the shown scope's diff once, while the tab is on screen.
+// requestDiff loads the shown scope's diff while the tab is on screen: once,
+// and again when outdated, but not under a selection, whose lines must stay.
 func (chatModel *model) requestDiff() tea.Cmd {
 	if !chatModel.pane.open || chatModel.pane.tab != changesTab {
 		return nil
@@ -213,108 +278,295 @@ func (chatModel *model) requestDiff() tea.Cmd {
 	if !known {
 		return nil
 	}
-	if _, requested := chatModel.diffs[key]; requested {
-		return nil
-	}
+	loaded, requested := chatModel.diffs[key]
 	if key.agent != "" {
-		chatModel.diffs[key] = &loadedDiff{diffs: chatModel.agentDiffs(key.agent)}
+		if !requested {
+			chatModel.diffs[key] = &loadedDiff{diffs: chatModel.agentDiffs(key.agent)}
+		}
 		return nil
 	}
-	chatModel.diffs[key] = &loadedDiff{pending: true}
+	switch {
+	case !requested:
+		chatModel.diffs[key] = &loadedDiff{pending: true, live: chatModel.scopeGrows()}
+	case loaded.outdated && !loaded.pending && !loaded.loading && !chatModel.diffPane.review.active():
+		loaded.outdated, loaded.loading, loaded.live = false, true, chatModel.scopeGrows()
+	default:
+		return nil
+	}
 	return renderDiffCmd(chatModel.ctx, chatModel.chat, key)
 }
 
 func renderDiffCmd(ctx context.Context, chat port.ChatSession, key diffKey) tea.Cmd {
 	return func() tea.Msg {
-		diffs, err := chat.RenderDiff(ctx, port.DiffScope{Turn: key.turn, BetweenTurns: key.between}, port.DiffTarget{})
+		diffs, err := chat.RenderDiff(ctx, key.scope, port.DiffTarget{})
 		return diffLoadedMsg{key: key, diffs: diffs, err: err}
 	}
 }
 
-// reloadDiff drops the shown scope's diff, so it is loaded again.
+// diffLoaded takes a load in; a reload of the diff under a selection waits
+// for the selection to end.
+func (chatModel *model) diffLoaded(msg diffLoadedMsg) {
+	loaded, requested := chatModel.diffs[msg.key]
+	if !requested || !(loaded.pending || loaded.loading) {
+		return
+	}
+	shownKey, _ := chatModel.diffKey()
+	if loaded.loading && msg.key == shownKey && chatModel.diffPane.review.active() {
+		loaded.loading, loaded.outdated = false, true
+		return
+	}
+	loaded.pending, loaded.loading = false, false
+	loaded.diffs, loaded.err = msg.diffs, msg.err
+}
+
+// reloadDiff loads the shown scope's diff again.
 func (chatModel *model) reloadDiff() {
-	if chatModel.diffPane.scope.branch {
-		chatModel.advanceBranch()
+	if loaded := chatModel.shownDiff(); loaded != nil {
+		loaded.outdated = true
+	}
+}
+
+// refreshLive outdates the diffs the agent's work may have changed: the
+// shown one loads again at once, others when shown again.
+func (chatModel *model) refreshLive() {
+	for _, loaded := range chatModel.diffs {
+		if loaded.live {
+			loaded.outdated = true
+		}
+	}
+}
+
+// showsLive tells whether the tab is on screen with a diff ending now.
+func (chatModel model) showsLive() bool {
+	return chatModel.pane.open && chatModel.pane.tab == changesTab && chatModel.scopeEndsNow()
+}
+
+func (chatModel *model) scheduleLiveTick() tea.Cmd {
+	if chatModel.diffPane.ticking || !chatModel.showsLive() {
+		return nil
+	}
+	chatModel.diffPane.ticking = true
+	return tea.Tick(chatModel.liveInterval, func(time.Time) tea.Msg { return liveTickMsg{} })
+}
+
+func (chatModel *model) liveTick() {
+	chatModel.diffPane.ticking = false
+	if !chatModel.showsLive() {
 		return
 	}
-	if key, known := chatModel.diffKey(); known {
-		delete(chatModel.diffs, key)
+	if loaded := chatModel.shownDiff(); loaded != nil && !loaded.pending && !loaded.loading {
+		loaded.outdated = true
 	}
 }
 
-func (chatModel *model) advanceBranch() {
-	delete(chatModel.diffs, diffKey{generation: chatModel.diffPane.branchGeneration})
-	chatModel.diffPane.branchGeneration++
-	chatModel.diffPane.branchStale = false
+// pinUnderSelection keeps a selection's turn in view when a newer one
+// comes.
+func (chatModel *model) pinUnderSelection() {
+	scope := &chatModel.diffPane.scope
+	if scope.kind == port.ScopeTurn && scope.latest && chatModel.diffPane.review.active() {
+		scope.latest = false
+	}
 }
 
-// turnRecorded keeps the tab current: the branch is reloaded and a tab
-// following the latest turn moves on to it. It stays where it is while
-// lines are selected, and when the new turn changed nothing, e.g. one
-// answering a comment, so the commented diff stays in view.
+// turnRecorded keeps the tab current. A tab following the latest turn
+// stays where it is when the new turn changed nothing, e.g. one answering
+// a comment, so the commented diff stays in view.
 func (chatModel *model) turnRecorded(turn domain.Turn) {
-	state := &chatModel.diffPane
+	chatModel.pinUnderSelection()
+	scope := &chatModel.diffPane.scope
 	unchanged := turn.Stats != nil && turn.Stats.FilesChanged == 0
-	if state.scope.latest && !state.scope.branch && (state.review.active() || unchanged) {
-		if turns := chatModel.chat.Turns(); len(turns) > 1 && turns[len(turns)-1].Index == turn.Index {
-			state.scope.latest = false
-			state.scope.turn = turns[len(turns)-2].Index
+	if scope.kind == port.ScopeTurn && scope.latest && unchanged && chatModel.newestTurn() == turn.Index {
+		stops := chatModel.turnStops()
+		if position := slices.Index(stops, turn.Index); position > 0 {
+			scope.latest, scope.turn = false, stops[position-1]
 		}
 	}
-	if state.review.active() && state.scope.branch {
-		state.branchStale = true
-		return
-	}
-	chatModel.advanceBranch()
+	chatModel.refreshLive()
 }
 
-func (chatModel *model) toggleScope() {
+// cycleScope goes on from branch to turn, tool call, agent and back.
+func (chatModel *model) cycleScope() {
 	scope := &chatModel.diffPane.scope
-	scope.branch = !scope.branch
-	if !scope.branch && !scope.latest && scope.turn == 0 {
+	scope.kind = (scope.kind + 1) % (port.ScopeAgent + 1)
+	switch scope.kind {
+	case port.ScopeTurn:
 		scope.latest = true
+	case port.ScopeToolCall:
+		if _, known := chatModel.calls.snapshots.Call(scope.toolUseID); !known {
+			scope.toolUseID = ""
+			if stops := chatModel.callStops(); len(stops) > 0 {
+				scope.toolUseID = stops[len(stops)-1]
+			}
+		}
+	case port.ScopeAgent:
+		if agents := chatModel.calls.snapshots.Agents(); len(agents) > 0 && !slices.Contains(agents, scope.agent) {
+			scope.agent = agents[0]
+		}
 	}
 }
 
-// stepTurn moves to an earlier (delta < 0) or later turn, or the changes
-// between turns; from the branch it goes to the latest turn.
-func (chatModel *model) stepTurn(delta int) {
-	turns := chatModel.chat.Turns()
-	if len(turns) == 0 {
-		return
-	}
-	stops := chatModel.diffStops()
-	latestTurn := turns[len(turns)-1].Index
+// stepScope moves to an earlier (delta < 0) or later turn, call or agent.
+func (chatModel *model) stepScope(delta int) {
 	scope := &chatModel.diffPane.scope
-	position := slices.Index(stops, diffStop{turn: latestTurn})
-	if !scope.branch {
-		current := diffStop{turn: chatModel.shownTurn(), between: chatModel.showsBetween()}
-		if found := slices.Index(stops, current); found >= 0 {
-			position = max(min(found+delta, len(stops)-1), 0)
+	switch scope.kind {
+	case port.ScopeBranch:
+		chatModel.notice = "t picks turns, tool calls or agents to step through"
+	case port.ScopeTurn:
+		stops := chatModel.turnStops()
+		if len(stops) == 0 {
+			return
+		}
+		position := len(stops) - 1
+		if current := slices.Index(stops, chatModel.shownTurn()); current >= 0 {
+			position = clamp(current+delta, len(stops))
+		}
+		scope.turn, scope.latest = stops[position], position == len(stops)-1
+	case port.ScopeToolCall:
+		if next := chatModel.stepCall(scope.toolUseID, delta); next != "" {
+			scope.toolUseID = next
+		}
+	case port.ScopeAgent:
+		agents := chatModel.calls.snapshots.Agents()
+		if len(agents) == 0 {
+			return
+		}
+		position := 0
+		if current := slices.Index(agents, scope.agent); current >= 0 {
+			position = clamp(current+delta, len(agents))
+		}
+		scope.agent = agents[position]
+	}
+}
+
+// stepCall is the stop delta calls from toolUseID; a call that is no stop,
+// e.g. one opened from the Tools tab, steps to its neighbours by time.
+func (chatModel model) stepCall(toolUseID string, delta int) string {
+	stops := chatModel.callStops()
+	if len(stops) == 0 {
+		return ""
+	}
+	if current := slices.Index(stops, toolUseID); current >= 0 {
+		return stops[clamp(current+delta, len(stops))]
+	}
+	position, known := chatModel.calls.position[toolUseID]
+	if !known {
+		return stops[len(stops)-1]
+	}
+	if delta > 0 {
+		for _, stop := range stops {
+			if chatModel.calls.position[stop] > position {
+				return stop
+			}
+		}
+		return ""
+	}
+	for index := len(stops) - 1; index >= 0; index-- {
+		if chatModel.calls.position[stops[index]] < position {
+			return stops[index]
 		}
 	}
-	stop := stops[position]
-	scope.branch = false
-	scope.turn, scope.between = stop.turn, stop.between
-	scope.latest = !stop.between && stop.turn == latestTurn
+	return ""
+}
+
+func clamp(index, count int) int {
+	return max(min(index, count-1), 0)
 }
 
 func (chatModel model) scopeLabel() string {
-	if chatModel.agent != "" {
+	if chatModel.ownEdits() {
 		return "own edits"
 	}
-	if chatModel.diffPane.scope.branch {
-		return "branch"
+	scope := chatModel.viewScope()
+	live := ""
+	if chatModel.scopeEndsNow() {
+		live = " (live)"
 	}
-	turnIndex := chatModel.shownTurn()
-	if turnIndex == 0 {
-		return "no turns"
+	switch scope.kind {
+	case port.ScopeTurn:
+		turnIndex := chatModel.shownTurn()
+		if turnIndex == 0 {
+			return "no turns"
+		}
+		return fmt.Sprintf("turn %d of %d", turnIndex, chatModel.newestTurn()) + live
+	case port.ScopeToolCall:
+		if scope.toolUseID == "" {
+			return "no tool calls"
+		}
+		return chatModel.callLabel(scope.toolUseID) + live
+	case port.ScopeAgent:
+		return chatModel.agentLabel(scope.agent) + live
 	}
-	if chatModel.showsBetween() {
-		return fmt.Sprintf("between turns %d and %d", turnIndex, turnIndex+1)
+	return "branch"
+}
+
+// callLabel names a call by tool and argument, and the subagent that made it.
+func (chatModel model) callLabel(toolUseID string) string {
+	call, known := chatModel.transcript.calls[toolUseID]
+	if !known {
+		return "call " + shortID(toolUseID)
 	}
-	turns := chatModel.chat.Turns()
-	return fmt.Sprintf("turn %d of %d", turnIndex, turns[len(turns)-1].Index)
+	label := strings.TrimSpace(callName(call) + " " + callArgument(call, chatModel.transcript.rootDir))
+	if parent := chatModel.transcript.agentCall(call.called.ParentToolUseID); parent != nil {
+		label += " · " + agentName(parent)
+	}
+	return label
+}
+
+// agentLabel names an agent of the agent scope, "" being the main one.
+func (chatModel model) agentLabel(agentID string) string {
+	if agentID == "" {
+		return "main agent"
+	}
+	if call := chatModel.transcript.agentCall(agentID); call != nil {
+		return "agent: " + agentName(call)
+	}
+	return "agent: subagent"
+}
+
+// changesNote warns that the shown diff may hold changes of calls that ran
+// at the same time; "" when none did.
+func (chatModel model) changesNote() string {
+	if chatModel.ownEdits() || chatModel.emptyReason() != "" {
+		return ""
+	}
+	scope := chatModel.viewScope()
+	var overlapping []string
+	switch scope.kind {
+	case port.ScopeToolCall:
+		overlapping = chatModel.calls.snapshots.Overlaps(scope.toolUseID)
+	case port.ScopeAgent:
+		for _, step := range chatModel.calls.snapshots.AgentSteps(scope.agent) {
+			for _, other := range chatModel.calls.snapshots.Overlaps(step.ToolUseID) {
+				if !slices.Contains(overlapping, other) {
+					overlapping = append(overlapping, other)
+				}
+			}
+		}
+	}
+	if len(overlapping) == 0 {
+		return ""
+	}
+	count := len(overlapping)
+	subject := "overlaps"
+	if scope.kind == port.ScopeAgent {
+		subject = "steps overlap"
+	}
+	return fmt.Sprintf("%s with %d other %s: may contain their changes", subject, count, plural(count, "call", "calls"))
+}
+
+// changesHeight is the pane's height without the note line.
+func (chatModel model) changesHeight() int {
+	if chatModel.changesNote() != "" {
+		return chatModel.bodyHeight() - 1
+	}
+	return chatModel.bodyHeight()
+}
+
+func capitalized(text string) string {
+	if text == "" {
+		return text
+	}
+	return strings.ToUpper(text[:1]) + text[1:]
 }
 
 func changeRows(diffs []domain.RenderedDiff) []changeRow {
@@ -405,7 +657,7 @@ func (chatModel model) diffRowsHeight() int {
 	if loaded == nil || loaded.pending {
 		return 1
 	}
-	_, diffHeight := paneHeights(chatModel.bodyHeight(), len(changeRows(loaded.diffs)))
+	_, diffHeight := paneHeights(chatModel.changesHeight(), len(changeRows(loaded.diffs)))
 	if diff, _, known := chatModel.selectedFile(); known && diff.Fallback != "" {
 		diffHeight--
 	}
@@ -419,6 +671,9 @@ func (chatModel model) diffRowsHeight() int {
 // file starts with the cursor on its first change.
 func (chatModel *model) syncChanges() {
 	state := &chatModel.diffPane
+	if state.scope.kind == port.ScopeTurn && state.scope.latest && chatModel.agent == "" {
+		state.scope.turn = chatModel.shownTurn()
+	}
 	loaded := chatModel.shownDiff()
 	if loaded == nil || loaded.pending || loaded.err != nil {
 		return
@@ -431,7 +686,7 @@ func (chatModel *model) syncChanges() {
 	file := loaded.diffs[rows[index].diffIndex].Files[rows[index].fileIndex]
 	state.selectRow(loaded, rows, index)
 
-	listHeight, _ := paneHeights(chatModel.bodyHeight(), len(rows))
+	listHeight, _ := paneHeights(chatModel.changesHeight(), len(rows))
 	top := index
 	if top > 0 && rows[top-1].fileIndex < 0 {
 		top--
@@ -441,7 +696,7 @@ func (chatModel *model) syncChanges() {
 	state.listOffset = max(min(offset, len(rows)-listHeight), 0)
 
 	diffRows := chatModel.shownRows()
-	cursorFor := fmt.Sprintf("%s/%s@%d/%v", file.Repo, file.Path(), chatModel.shownTurn(), chatModel.showsBetween())
+	cursorFor := fmt.Sprintf("%s/%s@%+v", file.Repo, file.Path(), chatModel.shownScope())
 	if chatModel.agent != "" {
 		cursorFor += fmt.Sprintf("@%s#%d", chatModel.agent, index)
 	}
@@ -508,7 +763,7 @@ func (chatModel *model) handleChangesKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return chatModel.handleCommentKey(msg), true
 	}
 	if chatModel.agent != "" && slices.Contains([]string{"t", "[", "]", "D", "S"}, msg.String()) {
-		chatModel.notice = "a subagent's edits have no turns or snapshots: see the main tab"
+		chatModel.notice = "a subagent's view shows its own changes: the main view has the other scopes"
 		return nil, true
 	}
 	switch keystroke := msg.String(); keystroke {
@@ -557,14 +812,11 @@ func (chatModel *model) handleChangesKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		}
 		switch keystroke {
 		case "t":
-			chatModel.toggleScope()
+			chatModel.cycleScope()
 		case "[":
-			chatModel.stepTurn(-1)
+			chatModel.stepScope(-1)
 		case "]":
-			chatModel.stepTurn(1)
-		}
-		if state.branchStale {
-			chatModel.advanceBranch()
+			chatModel.stepScope(1)
 		}
 	case "r":
 		if !state.review.active() {
@@ -599,7 +851,16 @@ func (chatModel model) changesKeys() []string {
 	case chatModel.diffPane.linesFocused:
 		return []string{"j/k line", "v select", "c comment", "pgup/pgdown scroll", "D host view", "S side by side", "esc files"}
 	}
-	return []string{"j/k file", "enter lines", "t turn/branch", "[/] turn", "D host view", "S side by side", "r reload", "tab tools", "esc close"}
+	keys := []string{"j/k file", "enter lines", "t scope"}
+	switch chatModel.diffPane.scope.kind {
+	case port.ScopeTurn:
+		keys = append(keys, "[/] turn")
+	case port.ScopeToolCall:
+		keys = append(keys, "[/] call")
+	case port.ScopeAgent:
+		keys = append(keys, "[/] agent")
+	}
+	return append(keys, "D host view", "S side by side", "r reload", "tab tools", "esc close")
 }
 
 // changesLines is the tab below its tab bar, height lines of width cells.
@@ -607,37 +868,68 @@ func (chatModel model) changesLines(width, height int) []string {
 	if reason := chatModel.emptyReason(); reason != "" {
 		return []string{dimStyle.Render(truncate(reason, width))}
 	}
+	var lines []string
+	if note := chatModel.changesNote(); note != "" {
+		lines = append(lines, warningStyle.Render(truncate("! "+note, width)))
+		height--
+	}
 	loaded := chatModel.shownDiff()
 	switch {
 	case loaded == nil || loaded.pending:
-		return []string{dimStyle.Render("loading…")}
+		return append(lines, dimStyle.Render("loading…"))
 	case loaded.err != nil:
-		return styledBlock("diff: "+loaded.err.Error(), width, errorStyle)
+		return append(lines, chatModel.diffErrorLines(loaded.err, width)...)
 	case len(loaded.diffs) == 0:
-		message := "No changes on the branch."
-		switch turnIndex := chatModel.shownTurn(); {
-		case chatModel.agent != "":
-			message = "The agent changed no files so far."
-		case chatModel.showsBetween():
-			message = fmt.Sprintf("Nothing changed between turns %d and %d.", turnIndex, turnIndex+1)
-		case turnIndex > 0:
-			message = fmt.Sprintf("Turn %d changed no files.", turnIndex)
-		}
-		return []string{dimStyle.Render(message)}
+		return append(lines, dimStyle.Render(chatModel.noChangesMessage()))
 	}
 	state := chatModel.diffPane
 	rows := changeRows(loaded.diffs)
 	selected := state.selectedRow(loaded, rows)
 	listHeight, _ := paneHeights(height+1, len(rows))
-	var lines []string
+	listEnd := len(lines) + listHeight
 	for index := state.listOffset; index < min(state.listOffset+listHeight, len(rows)); index++ {
 		lines = append(lines, renderChangeRow(loaded.diffs[rows[index].diffIndex], rows[index], width, index == selected))
 	}
-	for len(lines) < listHeight {
+	for len(lines) < listEnd {
 		lines = append(lines, "")
 	}
 	lines = append(lines, dimStyle.Render(strings.Repeat("─", width)))
 	return append(lines, chatModel.diffLines(width)...)
+}
+
+func (chatModel model) noChangesMessage() string {
+	scope := chatModel.viewScope()
+	switch {
+	case chatModel.ownEdits():
+		return "The agent changed no files so far."
+	case scope.kind == port.ScopeTurn && chatModel.scopeEndsNow():
+		return fmt.Sprintf("Turn %d changed no files so far.", chatModel.shownTurn())
+	case scope.kind == port.ScopeTurn:
+		return fmt.Sprintf("Turn %d changed no files.", chatModel.shownTurn())
+	case scope.kind == port.ScopeToolCall:
+		return chatModel.callLabel(scope.toolUseID) + " changed no files."
+	case scope.kind == port.ScopeAgent:
+		return capitalized(chatModel.agentLabel(scope.agent)) + " changed no files."
+	}
+	return "No changes on the branch."
+}
+
+// diffErrorLines explains a failed load; an agent's changes mixed up with
+// another's are no fault, so they read as advice.
+func (chatModel model) diffErrorLines(err error, width int) []string {
+	if errors.Is(err, domain.ErrNoAgentChanges) {
+		return []string{dimStyle.Render(truncate(capitalized(chatModel.agentLabel(chatModel.viewScope().agent))+" changed no files.", width))}
+	}
+	if conflict, isConflict := errors.AsType[*domain.StepsConflictError](err); isConflict {
+		advice := "Step through its tool calls instead: t to the tool call scope, s in the Tools tab to include subagents, then [ and ]."
+		if chatModel.agent != "" {
+			advice = "Step through its tool calls instead: d on them in the Tools tab of the main view."
+		}
+		message := fmt.Sprintf("The agent's changes to %s in %s overlap other changes on the same lines, so they cannot be shown on their own. %s",
+			strings.Join(conflict.Paths, ", "), conflict.Repo, advice)
+		return styledBlock(message, width, warningStyle)
+	}
+	return styledBlock("diff: "+err.Error(), width, errorStyle)
 }
 
 func (chatModel model) diffLines(width int) []string {
@@ -688,7 +980,7 @@ func renderChangeRow(diff domain.RenderedDiff, row changeRow, width int, selecte
 		}
 		label := truncate(row.repo, max(width-lipgloss.Width(stat)-1, 4))
 		gap := max(width-lipgloss.Width(label)-lipgloss.Width(stat), 1)
-		return lipgloss.NewStyle().Bold(true).Render(label) + strings.Repeat(" ", gap) + dimStyle.Render(stat)
+		return lipgloss.NewStyle().Bold(true).Render(label) + strings.Repeat(" ", gap) + styleStat(stat, dimStyle, false)
 	}
 	file := diff.Files[row.fileIndex]
 	stats := domain.StatsOf([]domain.FileDiff{file})
@@ -699,7 +991,7 @@ func renderChangeRow(diff domain.RenderedDiff, row changeRow, width int, selecte
 	if len(file.Hunks) == 1 && file.Hunks[0].Section == locationUnknown {
 		stat += " ?"
 	}
-	letter, letterStyle := "M", toolStyle
+	letter, letterStyle := "M", modifiedStyle
 	switch {
 	case file.Repo == commandsGroup:
 		letter, letterStyle, stat = "$", warningStyle, ""
@@ -712,7 +1004,8 @@ func renderChangeRow(diff domain.RenderedDiff, row changeRow, width int, selecte
 	label := truncate(file.Path(), max(width-len(indent)-2-lipgloss.Width(stat)-1, 4))
 	gap := max(width-len(indent)-2-lipgloss.Width(label)-lipgloss.Width(stat), 1)
 	if selected {
-		return selectedStyle.Render(indent + letter + " " + label + strings.Repeat(" ", gap) + stat)
+		return selectedStyle.Render(indent) + letterStyle.Reverse(true).Render(letter) +
+			selectedStyle.Render(" "+label+strings.Repeat(" ", gap)) + styleStat(stat, selectedStyle, true)
 	}
-	return indent + letterStyle.Render(letter) + " " + label + strings.Repeat(" ", gap) + dimStyle.Render(stat)
+	return indent + letterStyle.Render(letter) + " " + label + strings.Repeat(" ", gap) + styleStat(stat, dimStyle, false)
 }

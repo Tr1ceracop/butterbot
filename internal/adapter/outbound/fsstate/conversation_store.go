@@ -233,8 +233,6 @@ func encodeEntry(entry domain.ChatEntry) ([]byte, error) {
 		kind = "turn_recorded"
 	case domain.TaskUpdated:
 		kind = "task_updated"
-	case domain.ChangesBetweenTurns:
-		kind = "changes_between_turns"
 	default:
 		return nil, fmt.Errorf("unknown chat entry %T", entry)
 	}
@@ -272,8 +270,6 @@ func (store *ConversationStore) decodeEntry(line []byte) (entry domain.ChatEntry
 		return decodeAs[domain.TurnRecorded](record.Entry)
 	case "task_updated":
 		return decodeAs[domain.TaskUpdated](record.Entry)
-	case "changes_between_turns":
-		return decodeAs[domain.ChangesBetweenTurns](record.Entry)
 	default:
 		return nil, false, nil
 	}

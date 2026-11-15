@@ -2,6 +2,8 @@ package tui
 
 import (
 	tea "charm.land/bubbletea/v2"
+
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
 
 const wheelLines = 3
@@ -91,6 +93,7 @@ func (chatModel model) paneRegionAt(row int) (paneRegion, int) {
 		return tabBarRegion, 0
 	}
 	var rowCount int
+	paneHeight := chatModel.bodyHeight()
 	if chatModel.pane.tab == toolsTab {
 		rows, index := chatModel.selection()
 		if index < 0 {
@@ -103,8 +106,15 @@ func (chatModel model) paneRegionAt(row int) (paneRegion, int) {
 			return noRegion, 0
 		}
 		rowCount = len(changeRows(loaded.diffs))
+		if chatModel.changesNote() != "" {
+			if row == 1 {
+				return noRegion, 0
+			}
+			row--
+		}
+		paneHeight = chatModel.changesHeight()
 	}
-	listHeight, _ := paneHeights(chatModel.bodyHeight(), rowCount)
+	listHeight, _ := paneHeights(paneHeight, rowCount)
 	switch {
 	case row <= listHeight:
 		return listRegion, row - 1
@@ -136,7 +146,7 @@ func (chatModel *model) click(column, row int) {
 }
 
 // clickItem opens the Tools tab on a group's first call, or the Changes
-// tab on a turn or the changes between turns.
+// tab on a turn.
 func (chatModel *model) clickItem(itemIndex int) {
 	if itemIndex < 0 {
 		return
@@ -158,29 +168,22 @@ func (chatModel *model) clickItem(itemIndex int) {
 		chatModel.pane.selectedID = clicked.group.calls[0].called.ID
 	case turnItem:
 		chatModel.openPane(changesTab)
-		chatModel.showTurn(clicked.turn.Index, false)
-	case betweenItem:
-		chatModel.openPane(changesTab)
-		chatModel.showTurn(clicked.between.AfterTurn, true)
+		chatModel.showTurn(clicked.turn.Index)
 	default:
 		return
 	}
 	chatModel.layout(true)
 }
 
-func (chatModel *model) showTurn(turnIndex int, between bool) {
+func (chatModel *model) showTurn(turnIndex int) {
 	state := &chatModel.diffPane
 	if state.review.active() {
 		chatModel.notice = "finish or cancel the selection first"
 		return
 	}
-	turns := chatModel.chat.Turns()
-	latest := !between && len(turns) > 0 && turns[len(turns)-1].Index == turnIndex
-	state.scope = changesScope{turn: turnIndex, latest: latest, between: between}
+	state.scope.kind, state.scope.turn = port.ScopeTurn, turnIndex
+	state.scope.latest = turnIndex == chatModel.newestTurn()
 	state.linesFocused = false
-	if state.branchStale {
-		chatModel.advanceBranch()
-	}
 }
 
 func (chatModel *model) clickPane(column, row int) {

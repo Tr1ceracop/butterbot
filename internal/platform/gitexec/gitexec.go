@@ -5,9 +5,11 @@ package gitexec
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 )
 
@@ -42,4 +44,21 @@ func Succeeds(ctx context.Context, dir string, args ...string) (bool, error) {
 		return false, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	return true, nil
+}
+
+// OutputAllowing is Output for commands that answer with an exit code
+// too: an exit code in allowed is not an error and is returned.
+func OutputAllowing(ctx context.Context, dir string, allowed []int, args ...string) (string, int, error) {
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	output, err := cmd.Output()
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && slices.Contains(allowed, exitErr.ExitCode()) {
+		return string(output), exitErr.ExitCode(), nil
+	}
+	if err != nil {
+		return "", 0, fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return string(output), 0, nil
 }

@@ -127,6 +127,7 @@ func TestChatEndToEnd(t *testing.T) {
 	var turn domain.Turn
 	var toolResults []domain.ToolFinished
 	calledKinds := map[domain.ToolKind]bool{}
+	var toolCalls []domain.ToolCalled
 	for turn.Index == 0 {
 		update, open := <-chat.Updates()
 		if !open {
@@ -147,12 +148,13 @@ func TestChatEndToEnd(t *testing.T) {
 				toolResults = append(toolResults, entry)
 			case domain.ToolCalled:
 				calledKinds[entry.Action.Kind] = true
+				toolCalls = append(toolCalls, entry)
 			}
 		case domain.ChatWarning:
 			t.Logf("warning: %s", update.Text)
 		}
 	}
-	if turn.Status != domain.TurnSucceeded || len(turn.Before) != 1 || len(turn.After) != 1 {
+	if turn.Status != domain.TurnSucceeded || len(turn.Before) != 1 {
 		t.Errorf("turn %+v", turn)
 	}
 	if turn.Stats == nil || *turn.Stats != (domain.TurnStats{FilesChanged: 1, LinesAdded: 1}) {
@@ -173,15 +175,24 @@ func TestChatEndToEnd(t *testing.T) {
 	if !calledKinds[domain.ToolWrite] || !calledKinds[domain.ToolCommand] {
 		t.Errorf("called kinds %v", calledKinds)
 	}
-	files, err := chat.Diff(ctx, port.DiffScope{Turn: turn.Index})
+	rendered, err := chat.RenderDiff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: turn.Index}, port.DiffTarget{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(rendered) != 1 {
+		t.Fatalf("turn diff %+v", rendered)
+	}
+	files := rendered[0].Files
 	if len(files) != 1 || files[0].Repo != repoName || files[0].Path() != "butterbot-chat-e2e.txt" || files[0].Status != domain.FileAdded {
 		t.Errorf("turn diff %+v", files)
 	}
+	if writeCall := writeCallID(toolCalls); writeCall == "" {
+		t.Error("no write call")
+	} else if callFiles, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeToolCall, ToolUseID: writeCall}); err != nil || len(callFiles) != 1 {
+		t.Errorf("write call diff %+v, %v", callFiles, err)
+	}
 
-	comment, err := domain.NewReviewComment(files[0], turn.Index, turn.After[repoName], 0, 0, "What does this line say? Reply with only its text, nothing else.")
+	comment, err := domain.NewReviewComment(files[0], turn.Index, rendered[0].Snapshot, 0, 0, "What does this line say? Reply with only its text, nothing else.")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,4 +235,13 @@ func TestChatEndToEnd(t *testing.T) {
 	if err := resumed.Close(); err != nil {
 		t.Error(err)
 	}
+}
+
+func writeCallID(calls []domain.ToolCalled) string {
+	for _, call := range calls {
+		if call.Action.Kind == domain.ToolWrite && call.Before != nil {
+			return call.ID
+		}
+	}
+	return ""
 }

@@ -33,6 +33,7 @@ type lastSnapshot struct {
 	commit string
 	tree   string
 	parent string
+	kept   bool
 }
 
 var _ port.SnapshotStore = (*SnapshotStore)(nil)
@@ -49,6 +50,23 @@ const snapshotIdentity = "butterbot"
 // controls the worktree's index and could make a change look unchanged. That
 // index persists per workspace, so only files whose stat data changed are hashed.
 func (store *SnapshotStore) Take(ctx context.Context, repo domain.WorkspaceRepo) (string, error) {
+	return store.record(ctx, repo, true)
+}
+
+func (store *SnapshotStore) Peek(ctx context.Context, repo domain.WorkspaceRepo) (string, error) {
+	return store.record(ctx, repo, false)
+}
+
+func (store *SnapshotStore) Keep(ctx context.Context, repo, commit string) error {
+	_, err := gitexec.Run(ctx, store.snapshotRepo(repo), "update-ref", store.snapshotRef(commit), commit)
+	return err
+}
+
+func (store *SnapshotStore) snapshotRef(commit string) string {
+	return "refs/butterbot/" + store.workspaceKey + "/" + commit
+}
+
+func (store *SnapshotStore) record(ctx context.Context, repo domain.WorkspaceRepo, keep bool) (string, error) {
 	worktreePath := repo.Path
 	snapshotRepo, err := store.ensureRepo(ctx, repo)
 	if err != nil {
@@ -80,19 +98,22 @@ func (store *SnapshotStore) Take(ctx context.Context, repo domain.WorkspaceRepo)
 		commitArgs = append(commitArgs, "-p", head)
 	}
 	snapshotKey := repo.Name + "\x00" + repo.Path
-	if previous, found := store.lastSnapshot(snapshotKey); found && previous.tree == tree && previous.parent == head {
-		return previous.commit, nil
+	snapshot, found := store.lastSnapshot(snapshotKey)
+	if !found || snapshot.tree != tree || snapshot.parent != head {
+		commit, err := gitexec.Output(ctx, snapshotRepo, identityEnv(), commitArgs...)
+		if err != nil {
+			return "", err
+		}
+		snapshot = lastSnapshot{commit: trimLine(commit), tree: tree, parent: head}
 	}
-	commit, err := gitexec.Output(ctx, snapshotRepo, identityEnv(), commitArgs...)
-	if err != nil {
-		return "", err
+	if keep && !snapshot.kept {
+		if err := store.Keep(ctx, repo.Name, snapshot.commit); err != nil {
+			return "", err
+		}
+		snapshot.kept = true
 	}
-	commit = trimLine(commit)
-	if _, err := gitexec.Run(ctx, snapshotRepo, "update-ref", "refs/butterbot/"+store.workspaceKey+"/"+commit, commit); err != nil {
-		return "", err
-	}
-	store.rememberSnapshot(snapshotKey, lastSnapshot{commit: commit, tree: tree, parent: head})
-	return commit, nil
+	store.rememberSnapshot(snapshotKey, snapshot)
+	return snapshot.commit, nil
 }
 
 func (store *SnapshotStore) lastSnapshot(snapshotKey string) (lastSnapshot, bool) {
@@ -214,6 +235,56 @@ func (store *SnapshotStore) Diff(ctx context.Context, repo, from, to string) ([]
 		return nil, err
 	}
 	return parseDiff(repo, output)
+}
+
+// Combine merges each step onto the result so far, with the step's From as
+// the merge base, like a cherry-pick that touches no worktree.
+func (store *SnapshotStore) Combine(ctx context.Context, repo, base string, steps []domain.DiffRange) (string, error) {
+	snapshotRepo := store.snapshotRepo(repo)
+	if _, err := os.Stat(snapshotRepo); err != nil {
+		return "", fmt.Errorf("no snapshots of %s: %w", repo, err)
+	}
+	combined := base
+	for _, step := range steps {
+		if step.From == combined {
+			combined = step.To
+			continue
+		}
+		tree, conflicts, err := mergeTree(ctx, snapshotRepo, step.From, combined, step.To)
+		if err != nil {
+			return "", err
+		}
+		if len(conflicts) > 0 {
+			return "", &domain.StepsConflictError{Repo: repo, Paths: conflicts}
+		}
+		commit, err := gitexec.Output(ctx, snapshotRepo, identityEnv(), "commit-tree", tree, "-p", combined, "-m", "butterbot combined steps")
+		if err != nil {
+			return "", err
+		}
+		combined = trimLine(commit)
+	}
+	return combined, nil
+}
+
+// mergeTree returns the merged tree and the paths that conflict, if any.
+func mergeTree(ctx context.Context, snapshotRepo, mergeBase, ours, theirs string) (string, []string, error) {
+	output, exitCode, err := gitexec.OutputAllowing(ctx, snapshotRepo, []int{1}, "merge-tree", "--write-tree", "--name-only", "--no-messages",
+		"--merge-base="+mergeBase, ours, theirs)
+	if err != nil {
+		return "", nil, err
+	}
+	conflicted := exitCode == 1
+	lines := strings.Split(trimLine(output), "\n")
+	if !conflicted {
+		return lines[0], nil, nil
+	}
+	var paths []string
+	for _, path := range lines[1:] {
+		if path != "" && !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	return lines[0], paths, nil
 }
 
 func identityEnv() []string {

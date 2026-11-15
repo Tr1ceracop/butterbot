@@ -213,7 +213,7 @@ func TestAgentChangesListItsOwnEdits(t *testing.T) {
 	assertContains(t, plainView(chatModel), "go generate ./...")
 
 	chatModel = pressAndRun(t, chatModel, letter('t'))
-	if !strings.Contains(chatModel.notice, "no turns") {
+	if !strings.Contains(chatModel.notice, "its own changes") {
 		t.Errorf("t in an agent's Changes: notice %q", chatModel.notice)
 	}
 }

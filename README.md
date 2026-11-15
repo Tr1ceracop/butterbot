@@ -91,14 +91,23 @@ out, `--permission-prompt-tool stdio` or `--dangerously-skip-permissions`,
   session log keeps what Claude's transcript does not: tool output (up to
   64 KB per call), turn records with snapshots and stats, review comments,
   permission answers. A resumed session renders its history from it.
-- **Snapshots.** Before each message and after each turn, every repo is
-  committed into `snapshots/<repo>.git`, a bare repo with alternates to the
-  repo's own objects, through a private index (`add --all`, `write-tree`,
-  `commit-tree -p HEAD`, ref `refs/butterbot/<workspace>/<commit>`). The repo's
-  index and branch stay untouched, and changes made by shell commands are caught.
-- **Diffs.** A turn diffs its two snapshots; the branch view diffs the merge
-  base with the default branch (`origin/HEAD`, else `main`, else `master`)
-  against a fresh snapshot. For display, git's coloured diff goes through your
+- **Snapshots.** At the start of each turn and around each tool call that may
+  change files (not reads, searches or fetches), every repo is committed into
+  `snapshots/<repo>.git`, a bare repo with alternates to the repo's own
+  objects, through a private index (`add --all`, `write-tree`,
+  `commit-tree -p HEAD`, ref `refs/butterbot/<workspace>/<commit>`). An
+  unchanged worktree gives the previous commit, so nothing new is stored. The
+  repo's index and branch stay untouched, and changes made by shell commands
+  are caught.
+- **Diffs.** The branch view diffs the merge base with the default branch
+  (`origin/HEAD`, else `main`, else `master`) against the worktree now. A turn
+  runs from its start to the next turn's start, the latest turn to the
+  worktree now; a tool call from its start to its end. An agent's view replays
+  only its own tool calls' changes (`git merge-tree`), leaving out what others
+  changed in between. Calls that ran at the same time as others are marked:
+  their diffs may contain the others' changes. Views ending now refresh after
+  each tool call and every 5s; their snapshots are kept only when commented
+  on. For display, git's coloured diff goes through your
   `interactive.diffFilter` (e.g. `delta --color-only`), as `git add -p` does.
 - **Agents.** butterbot talks to the agent through a port; an adapter per
   agent type builds its command line, reads its output and maps its tool
@@ -138,14 +147,17 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
   removes an inactive agent from the list until it runs again.
   `:agent <name>` opens one directly (`:agent main` goes back). An agent's
   view shows its replies, calls and report in the chat, its calls in Tools,
-  and in Changes its own edits (located in the file; `?` where the place was
-  not found) and commands that may have changed files. Messages and review
+  and in Changes its own changes from the snapshots of its calls, marked when
+  they overlap with other agents' calls (sessions logged without call
+  snapshots fall back to its edits, located in the file, and its commands).
+  Messages and review
   comments always go to the main agent; a comment on a subagent's edit names
   the subagent.
 - **Right pane:** hidden by default. **Tools** lists every call by turn, with the
   selected call's detail below (command and output, edits as diffs, a
   subagent's calls and report). **Changes** lists changed files by repo with the
-  selected file's diff below, for one turn (`turn 3 of 5`) or the branch.
+  selected file's diff below, for the branch (default), one turn
+  (`turn 3 of 5`, `(live)` for the latest), one tool call, or one agent.
 
 To review: `:changes`, move into the diff, `v` to start a selection, `j`/`k`
 to extend it, `c` to comment (the editor opens in insert mode), `esc` then
@@ -188,7 +200,9 @@ butterbot starts in **normal** mode, like vim. The status bar shows the mode.
 | `y` / `n` | answer a permission prompt | — |
 
 Tools tab: `j`/`k` select a call, `l`/`h` expand / collapse a subagent, `y`
-copies a Bash command (OSC 52).
+copies a Bash command (OSC 52), `d` shows the call's changes, `f` lists only
+calls that changed files, `s` mixes in subagents' calls (coloured, labelled
+with the agent).
 
 Changes tab:
 
@@ -198,8 +212,8 @@ Changes tab:
 | `enter` / `l` | into the diff | — |
 | `h` / `esc` | — | back to the files |
 | `g` / `G` | — | top / bottom |
-| `t` | toggle turn / branch | same |
-| `[` / `]` | earlier / later turn | same |
+| `t` | cycle branch / turn / tool call / agent | same |
+| `[` / `]` | earlier / later turn, tool call or agent | same |
 | `r` | reload | same |
 | `v` / `c` | — | start a selection / comment |
 | `D` / `S` | full host view / side by side | same |
