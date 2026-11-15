@@ -268,6 +268,19 @@ type ChatWarning struct {
 	Text string
 }
 
+// MessagesPending lists the messages the agent has not taken yet, oldest
+// first, after each change; a taken message is logged where it was taken.
+type MessagesPending struct {
+	Messages []PendingMessage
+}
+
+// PendingMessage is waiting in the chat's queue, or Sent to the agent.
+type PendingMessage struct {
+	Text     string
+	Comments int
+	Sent     bool
+}
+
 // AgentStopped is the last update; Err is nil for a clean exit.
 type AgentStopped struct {
 	Err error
@@ -282,3 +295,4 @@ func (TasksChanged) chatUpdate()     {}
 func (PermissionAsked) chatUpdate()  {}
 func (ChatWarning) chatUpdate()      {}
 func (AgentStopped) chatUpdate()     {}
+func (MessagesPending) chatUpdate()  {}

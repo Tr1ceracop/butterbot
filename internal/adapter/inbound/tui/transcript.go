@@ -359,6 +359,24 @@ func renderSentPrompt(text string, width int) string {
 	return sentPromptStyle.Width(max(width, 20)).Render(text)
 }
 
+// renderPending shows messages the agent has not taken yet, dimmed, apart
+// from the chat they join once taken.
+func renderPending(pending []domain.PendingMessage, width int) string {
+	lines := make([]string, 0, len(pending))
+	for _, message := range pending {
+		label := "queued"
+		if message.Sent {
+			label = "sent, not yet taken"
+		}
+		text := message.Text
+		if message.Comments > 0 {
+			text = strings.TrimSpace(fmt.Sprintf("%d %s %s", message.Comments, plural(message.Comments, "comment", "comments"), text))
+		}
+		lines = append(lines, dimStyle.Width(max(width, 20)).Render(fmt.Sprintf("┆ %s · %s", text, label)))
+	}
+	return strings.Join(lines, "\n")
+}
+
 func renderTurnSeparator(turn domain.Turn, width int) string {
 	style := dimStyle
 	label := fmt.Sprintf(" turn %d", turn.Index)

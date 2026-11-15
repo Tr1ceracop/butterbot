@@ -128,9 +128,10 @@ type PermissionRequested struct {
 // the turn's other events and ends with TurnEnded.
 type TurnBegan struct{}
 
-// MessageTaken reports that the turn in progress answers the oldest sent
-// message not yet taken; it comes before the turn's replies and tool calls.
-// A turn without it was started by the agent itself.
+// MessageTaken reports that the agent took the oldest sent message not yet
+// taken. At a turn's start, the turn answers it; a turn without one was
+// started by the agent itself. An agent with MidTurnMessages also takes
+// messages inside a running turn, between its tool calls.
 type MessageTaken struct{}
 
 // TaskChanged reports work the agent runs beside its turns: a background
@@ -190,4 +191,7 @@ type AgentCapabilities struct {
 	PermissionPrompts bool
 	// Interrupt stops a turn and keeps the session.
 	Interrupt bool
+	// MidTurnMessages takes messages sent during a turn into that turn; an
+	// agent without it gets each message only once the turn ended.
+	MidTurnMessages bool
 }

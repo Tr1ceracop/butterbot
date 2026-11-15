@@ -613,3 +613,35 @@ func TestEscapeLeavesAnAgentThatCannotBeInterrupted(t *testing.T) {
 		t.Errorf("interrupts %d", chat.interrupts)
 	}
 }
+
+func TestPendingMessagesShowUntilTaken(t *testing.T) {
+	chat := &fakeChat{}
+	chatModel := typeText(t, newTestModel(chat), "also check the docs")
+	chatModel, _ = press(t, chatModel, enterKey)
+	chatModel = apply(chatModel,
+		domain.TurnStarted{Index: 1},
+		domain.MessagesPending{Messages: []domain.PendingMessage{
+			{Text: "also check the docs", Sent: true},
+			{Text: "and the tests", Comments: 2},
+		}},
+	)
+	view := plainView(chatModel)
+	for _, want := range []string{"┆ also check the docs · sent, not yet taken", "┆ 2 comments and the tests · queued"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("view lacks %q:\n%s", want, view)
+		}
+	}
+
+	chatModel = apply(chatModel,
+		domain.EntryAdded{Entry: domain.UserText{Text: "also check the docs"}},
+		domain.MessagesPending{Messages: nil},
+		domain.EntryAdded{Entry: domain.TurnRecorded{Turn: domain.Turn{Index: 1}}},
+	)
+	view = plainView(chatModel)
+	if strings.Contains(view, "┆") || !strings.Contains(view, "┃ also check the docs") {
+		t.Errorf("taken message still pending or missing:\n%s", view)
+	}
+	if chatModel.interruptible() {
+		t.Error("still interruptible after the message was taken and the turn ended")
+	}
+}

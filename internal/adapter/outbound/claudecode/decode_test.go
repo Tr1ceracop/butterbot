@@ -349,6 +349,10 @@ func TestDecodeTurnsAndMessagesTaken(t *testing.T) {
 		{"background.jsonl", "began ended began ended began ended began ended"},
 		// The second turn reacts to the finished subagent, unasked.
 		{"background_race.jsonl", "began taken ended began ended began taken ended"},
+		// The second message is sent during the sleep and taken after its result.
+		{"mid_turn_message.jsonl", "began taken taken ended"},
+		// Interrupted during the sleep, the second message starts a turn of its own.
+		{"interrupt_queued.jsonl", "began taken ended began taken ended"},
 	} {
 		t.Run(testCase.fixture, func(t *testing.T) {
 			events, _ := decodeFixture(t, testCase.fixture)

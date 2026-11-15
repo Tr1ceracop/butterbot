@@ -321,7 +321,18 @@ func newFixture() fixture {
 	}
 }
 
+// nextUpdate skips MessagesPending, which nextPending reads.
 func nextUpdate(t *testing.T, chat port.ChatSession) domain.ChatUpdate {
+	t.Helper()
+	for {
+		update := nextAnyUpdate(t, chat)
+		if _, pending := update.(domain.MessagesPending); !pending {
+			return update
+		}
+	}
+}
+
+func nextAnyUpdate(t *testing.T, chat port.ChatSession) domain.ChatUpdate {
 	t.Helper()
 	select {
 	case update, open := <-chat.Updates():
@@ -333,6 +344,16 @@ func nextUpdate(t *testing.T, chat port.ChatSession) domain.ChatUpdate {
 		t.Fatal("no update")
 	}
 	return nil
+}
+
+// nextPending skips other updates up to the next MessagesPending.
+func nextPending(t *testing.T, chat port.ChatSession) []domain.PendingMessage {
+	t.Helper()
+	for {
+		if pending, ok := nextAnyUpdate(t, chat).(domain.MessagesPending); ok {
+			return pending.Messages
+		}
+	}
 }
 
 func expectUpdates(t *testing.T, chat port.ChatSession, want ...domain.ChatUpdate) {
@@ -568,7 +589,7 @@ func TestAgentWithoutResumeStartsFresh(t *testing.T) {
 	}
 }
 
-func TestAgentWithoutInterruptOnlyDropsTheQueue(t *testing.T) {
+func TestAgentWithoutInterruptKeepsTheQueue(t *testing.T) {
 	fixture := newFixture()
 	fixture.launcher.capabilities.Interrupt = false
 	ctx := context.Background()
@@ -593,7 +614,7 @@ func TestAgentWithoutInterruptOnlyDropsTheQueue(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	fixture.agent.events <- domain.TurnEnded{}
-	expectNothingSent(t, fixture.agent)
+	expectSent(t, fixture.agent, "second")
 	if err := closeChat(t, chat); err != nil {
 		t.Fatal(err)
 	}
@@ -626,8 +647,9 @@ func TestMessagesQueueUntilTheTurnEnds(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectInterrupt(t, fixture.agent)
-	fixture.agent.events <- domain.TurnEnded{Status: domain.TurnFailed}
 	expectNothingSent(t, fixture.agent)
+	fixture.agent.events <- domain.TurnEnded{Status: domain.TurnFailed}
+	expectSent(t, fixture.agent, "third")
 
 	if err := chat.Send(ctx, " "); err == nil {
 		t.Error("empty message accepted")
@@ -1583,6 +1605,142 @@ func TestEditsWithoutPatchAreLocatedInTheFile(t *testing.T) {
 	}
 	fixture.agent.events <- domain.TurnEnded{}
 	nextUpdate(t, chat)
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func newMidTurnFixture() fixture {
+	fixture := newFixture()
+	fixture.launcher.capabilities.MidTurnMessages = true
+	return fixture
+}
+
+func entriesOf(updates []domain.ChatUpdate) []domain.ChatEntry {
+	var entries []domain.ChatEntry
+	for _, update := range updates {
+		if added, ok := update.(domain.EntryAdded); ok {
+			entries = append(entries, added.Entry)
+		}
+	}
+	return entries
+}
+
+func TestMessageSentDuringATurnJoinsIt(t *testing.T) {
+	fixture := newMidTurnFixture()
+	ctx := context.Background()
+	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chat.Send(ctx, "first"); err != nil {
+		t.Fatal(err)
+	}
+	expectSent(t, fixture.agent, "first")
+	takeUp(fixture.agent)
+	command := domain.ToolAction{Kind: domain.ToolCommand}
+	fixture.agent.events <- domain.ToolUse{ID: "bash1", Name: "Bash", Action: command}
+	if err := chat.Send(ctx, "second"); err != nil {
+		t.Fatal(err)
+	}
+	expectSent(t, fixture.agent, "second")
+	fixture.agent.events <- domain.ToolResult{ToolUseID: "bash1", Kind: domain.ToolCommand}
+	fixture.agent.events <- domain.MessageTaken{}
+	fixture.agent.events <- domain.AgentText{Text: "both done"}
+	fixture.agent.events <- domain.TurnEnded{Status: domain.TurnSucceeded}
+
+	updates := updatesUntil(t, chat, isTurnRecorded)
+	var kinds []string
+	for _, entry := range entriesOf(updates) {
+		kinds = append(kinds, fmt.Sprintf("%T", entry))
+	}
+	want := []string{"domain.UserText", "domain.ToolCalled", "domain.ToolFinished", "domain.UserText", "domain.AgentReply", "domain.TurnRecorded"}
+	if !slices.Equal(kinds, want) {
+		t.Errorf("entries %v\nwant %v", kinds, want)
+	}
+	if second := entriesOf(updates)[3].(domain.UserText); second.Text != "second" {
+		t.Errorf("taken %q", second.Text)
+	}
+	started := 0
+	for _, update := range updates {
+		if _, ok := update.(domain.TurnStarted); ok {
+			started++
+		}
+	}
+	if turns := chat.Turns(); started != 1 || len(turns) != 1 || turns[0].Before["api"] != "api-1" {
+		t.Errorf("%d turns started, turns %+v", started, turns)
+	}
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMessageNotTakenBeforeAnInterruptStartsTheNextTurn(t *testing.T) {
+	fixture := newMidTurnFixture()
+	fixture.snapshots.noChanges = true
+	ctx := context.Background()
+	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chat.Send(ctx, "first"); err != nil {
+		t.Fatal(err)
+	}
+	expectSent(t, fixture.agent, "first")
+	takeUp(fixture.agent)
+	if err := chat.Send(ctx, "second"); err != nil {
+		t.Fatal(err)
+	}
+	expectSent(t, fixture.agent, "second")
+	if err := chat.Interrupt(ctx); err != nil {
+		t.Fatal(err)
+	}
+	expectInterrupt(t, fixture.agent)
+	fixture.agent.events <- domain.TurnEnded{Status: domain.TurnFailed}
+	updatesUntil(t, chat, isTurnRecorded)
+
+	takeUp(fixture.agent)
+	expectUpdates(t, chat,
+		domain.EntryAdded{Entry: domain.UserText{Text: "second", At: testTime}},
+		domain.TurnStarted{Index: 2},
+	)
+	fixture.agent.events <- domain.TurnEnded{Status: domain.TurnSucceeded}
+	updatesUntil(t, chat, isTurnRecorded)
+	// Sent during turn 1, so its send time says nothing about turn 2's start.
+	if turns := chat.Turns(); len(turns) != 2 || turns[1].Before["api"] != "api-7" {
+		t.Errorf("turns %+v", turns)
+	}
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPendingMessagesAreReported(t *testing.T) {
+	fixture := newFixture()
+	ctx := context.Background()
+	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectPending := func(want ...domain.PendingMessage) {
+		t.Helper()
+		if got := nextPending(t, chat); !slices.Equal(got, want) {
+			t.Fatalf("pending %+v, want %+v", got, want)
+		}
+	}
+	if err := chat.Send(ctx, "first"); err != nil {
+		t.Fatal(err)
+	}
+	expectPending(domain.PendingMessage{Text: "first", Sent: true})
+	takeUp(fixture.agent)
+	expectPending()
+	comment := domain.ReviewComment{Repo: "api", Path: "x.go", Body: "why?"}
+	if err := chat.SendReview(ctx, []domain.ReviewComment{comment}, "second"); err != nil {
+		t.Fatal(err)
+	}
+	expectPending(domain.PendingMessage{Text: "second", Comments: 1})
+	fixture.agent.events <- domain.TurnEnded{Status: domain.TurnSucceeded}
+	expectPending(domain.PendingMessage{Text: "second", Comments: 1, Sent: true})
 	if err := closeChat(t, chat); err != nil {
 		t.Fatal(err)
 	}

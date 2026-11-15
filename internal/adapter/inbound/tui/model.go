@@ -80,10 +80,14 @@ type model struct {
 	permissions []domain.PermissionRequested
 	// runningTasks are the background tasks running now.
 	runningTasks []domain.Task
-	// awaitingTurn is set from sending a message until a turn starts.
+	// awaitingTurn is set from sending a message until a turn starts or
+	// the running turn took it.
 	awaitingTurn bool
-	stopped      bool
-	stopErr      error
+	// pending are the messages the agent has not taken yet; they show at
+	// the chat's end until it does.
+	pending []domain.PendingMessage
+	stopped bool
+	stopErr error
 	// confirmingQuit asks whether to quit while a turn or background tasks
 	// run; killOnQuit is the yes during a turn.
 	confirmingQuit bool
@@ -436,6 +440,11 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 		chatModel.awaitingTurn = false
 		chatModel.pinUnderSelection()
 		chatModel.refreshLive()
+	case domain.MessagesPending:
+		chatModel.pending = update.Messages
+		if len(update.Messages) == 0 {
+			chatModel.awaitingTurn = false
+		}
 	case domain.TasksChanged:
 		chatModel.runningTasks = update.Running
 	case domain.PermissionAsked:
@@ -448,6 +457,7 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 		chatModel.permissions = nil
 		chatModel.runningTasks = nil
 		chatModel.awaitingTurn = false
+		chatModel.pending = nil
 		chatModel.transcript.stopAll()
 		if update.Err != nil {
 			chatModel.transcript.warn("the agent stopped: " + update.Err.Error())
@@ -482,6 +492,9 @@ func (chatModel *model) layout(resized bool) {
 			content += "\n"
 		}
 		content += "\n" + lipgloss.NewStyle().Width(chatWidth).Render(chatModel.streaming)
+	}
+	if len(chatModel.pending) > 0 && chatModel.agent == "" {
+		content += "\n\n" + renderPending(chatModel.pending, chatWidth)
 	}
 	if missing := chatModel.viewport.Height() - lipgloss.Height(content); missing > 0 {
 		content = strings.Repeat("\n", missing) + content

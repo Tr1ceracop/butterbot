@@ -50,8 +50,10 @@ type session struct {
 	pending    []domain.ChatEntry
 	queue      []message
 	// sent holds messages the agent got but has not taken up yet, oldest first.
-	sent    []message
-	current *domain.Turn
+	sent []message
+	// shownPending is the last MessagesPending published.
+	shownPending []domain.PendingMessage
+	current      *domain.Turn
 	// originKnown tells whether the current turn is known to answer a
 	// message or to be the agent's own.
 	originKnown bool
@@ -88,7 +90,8 @@ type command interface{}
 type message struct {
 	text     string
 	comments []domain.ReviewComment
-	// before is the snapshot taken when the message was sent.
+	// before is the snapshot taken when the message was sent between
+	// turns; nil for one sent during a turn.
 	before     domain.SnapshotSet
 	turnsBegun int
 }
@@ -100,8 +103,11 @@ func (message message) entry(at time.Time) domain.ChatEntry {
 	return domain.UserComments{Comments: message.comments, Text: message.text, At: at}
 }
 
+func (message message) pending(sent bool) domain.PendingMessage {
+	return domain.PendingMessage{Text: message.text, Comments: len(message.comments), Sent: sent}
+}
+
 type sendCommand struct{ message message }
-type interruptCommand struct{}
 type closeCommand struct{}
 type killCommand struct{}
 type closeGraceOverCommand struct{}
@@ -209,8 +215,9 @@ func (session *session) AnswerPermission(ctx context.Context, requestID string, 
 	return nil
 }
 
+// Interrupt keeps the messages not taken yet: the agent gets them as soon
+// as the turn stopped.
 func (session *session) Interrupt(ctx context.Context) error {
-	session.post(interruptCommand{})
 	if !session.capabilities.Interrupt {
 		return nil
 	}
@@ -274,6 +281,7 @@ func (session *session) pump() {
 				events = nil
 			}
 		}
+		session.publishPending()
 	}
 	if session.current != nil {
 		session.recordTurn(ctx, domain.TurnEnded{Status: domain.TurnFailed, Result: "the agent stopped mid-turn"})
@@ -281,6 +289,8 @@ func (session *session) pump() {
 	for len(session.sent) > 0 {
 		session.dropSent("the agent stopped before taking the message")
 	}
+	session.queue = nil
+	session.publishPending()
 	session.exitErr = session.closeAgent()
 	session.stopTasks()
 	session.publish(domain.AgentStopped{Err: session.exitErr})
@@ -315,8 +325,6 @@ func (session *session) handleInbox(ctx context.Context) bool {
 		switch command := command.(type) {
 		case sendCommand:
 			session.queue = append(session.queue, command.message)
-		case interruptCommand:
-			session.queue = nil
 		case answeredCommand:
 			session.log(command.entry)
 		case closeCommand:
@@ -484,13 +492,19 @@ func decidesOrigin(event domain.AgentEvent) bool {
 	return false
 }
 
-// sendNext sends one queued message at a time: the agent takes up sent
-// messages in turns of its own timing, and the session pairs them with
-// turns by order.
+// sendNext sends queued messages. The agent takes them up at times of its
+// own and the session pairs them with its takes by order. An agent without
+// MidTurnMessages gets one message at a time, between turns.
 func (session *session) sendNext(ctx context.Context) {
-	if session.current != nil || len(session.sent) > 0 || session.closing || len(session.queue) == 0 {
-		return
+	for !session.closing && len(session.queue) > 0 {
+		if !session.capabilities.MidTurnMessages && (session.current != nil || len(session.sent) > 0) {
+			return
+		}
+		session.sendOne(ctx)
 	}
+}
+
+func (session *session) sendOne(ctx context.Context) {
 	next := session.queue[0]
 	session.queue = session.queue[1:]
 	session.keepCommented(ctx, next.comments)
@@ -503,7 +517,9 @@ func (session *session) sendNext(ctx context.Context) {
 		}
 		text = domain.RenderForAgent(next.comments, next.text)
 	}
-	next.before = session.snapshot(ctx)
+	if session.current == nil {
+		next.before = session.snapshot(ctx)
+	}
 	next.turnsBegun = session.turnsBegun
 	if err := session.agent.Send(ctx, text); err != nil {
 		session.log(next.entry(session.dependencies.Now()))
@@ -511,6 +527,22 @@ func (session *session) sendNext(ctx context.Context) {
 		return
 	}
 	session.sent = append(session.sent, next)
+}
+
+// publishPending reports the messages not taken yet, if they changed.
+func (session *session) publishPending() {
+	pending := make([]domain.PendingMessage, 0, len(session.sent)+len(session.queue))
+	for _, sent := range session.sent {
+		pending = append(pending, sent.pending(true))
+	}
+	for _, queued := range session.queue {
+		pending = append(pending, queued.pending(false))
+	}
+	if slices.Equal(pending, session.shownPending) {
+		return
+	}
+	session.shownPending = pending
+	session.publish(domain.MessagesPending{Messages: slices.Clone(pending)})
 }
 
 // dropSent logs the oldest sent message, so it is not lost, as one the
@@ -547,8 +579,8 @@ func (session *session) beginTurn(ctx context.Context) {
 	session.setRunningTurn()
 }
 
-// takeMessage opens the turn when the agent reports a taken message
-// without having begun a turn.
+// takeMessage logs the taken message in the running turn, opening one
+// when the agent reports it without having begun a turn.
 func (session *session) takeMessage(ctx context.Context) {
 	if len(session.sent) == 0 {
 		session.warn("the agent took up a message that was not sent")
