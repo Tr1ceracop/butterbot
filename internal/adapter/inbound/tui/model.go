@@ -473,6 +473,11 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 		case domain.AgentReply:
 			if entry.ParentToolUseID == "" {
 				chatModel.streaming = ""
+				chatModel.thinking = false
+			}
+		case domain.ToolCalled:
+			if entry.ParentToolUseID == "" {
+				chatModel.thinking = false
 			}
 		case domain.TurnRecorded:
 			chatModel.busy = false
@@ -558,6 +563,12 @@ func (chatModel *model) layout(resized bool) {
 			content += "\n"
 		}
 		content += "\n" + lipgloss.NewStyle().Width(chatWidth).Render(chatModel.streaming)
+	}
+	if activity := chatModel.activityView(); activity != "" {
+		if chatModel.transcript.endsSpaced() || chatModel.streaming != "" {
+			content += "\n"
+		}
+		content += "\n" + activity
 	}
 	if len(chatModel.pending) > 0 && chatModel.agent == "" {
 		content += "\n\n" + renderPending(chatModel.pending, chatWidth)
@@ -699,21 +710,21 @@ func (chatModel model) headerView() string {
 	if chatModel.agent != "" {
 		left += " · agent " + chatModel.transcript.agentHandles()[chatModel.agent]
 	}
-	turn := " "
+	var rightParts []string
 	if running := chatModel.transcript.runningAgents(); running > 0 {
-		turn = fmt.Sprintf(" %d %s running ·", running, plural(running, "agent", "agents")) + turn
+		rightParts = append(rightParts, statusStyle.Render(fmt.Sprintf("%d %s running", running, plural(running, "agent", "agents"))))
 	}
 	if chatModel.turn > 0 {
-		turn += fmt.Sprintf("turn %d · ", chatModel.turn)
+		rightParts = append(rightParts, statusStyle.Render(fmt.Sprintf("turn %d", chatModel.turn)))
 	}
-	spinnerFrame := ""
-	if chatModel.busy && !chatModel.stopped {
-		spinnerFrame = ansiStrip(chatModel.spinner.View()) + " "
+	if contextUsage := chatModel.headerContext(); contextUsage != "" {
+		rightParts = append(rightParts, contextUsage)
 	}
-	state := chatModel.state()
-	contextUsage := chatModel.headerContext()
-	rightText := statusStyle.Render(turn) + contextUsage + toolStyle.Render(spinnerFrame) + statusStyle.Render(state)
-	rightWidth := lipgloss.Width(turn+spinnerFrame+state) + lipgloss.Width(contextUsage)
+	if state := chatModel.state(); state != "" {
+		rightParts = append(rightParts, statusStyle.Render(state))
+	}
+	rightText := statusStyle.Render(" ") + strings.Join(rightParts, statusStyle.Render(" · "))
+	rightWidth := lipgloss.Width(rightText)
 	frameWidth := max(chatModel.width-2*headerMargin-headerIconWidth-1, inputFrameWidth+1)
 	room := frameWidth - inputFrameWidth
 	left = truncate(left, max(room-rightWidth-1, 10))
@@ -729,18 +740,31 @@ func (chatModel model) chatFrameWidth() int {
 	return max(chatModel.width-2*chatMargin, inputFrameWidth+1)
 }
 
+// state is the header's; while a turn runs, the chat's activity line shows
+// what the agent does instead.
 func (chatModel model) state() string {
 	switch {
 	case chatModel.stopped:
 		return "stopped"
 	case len(chatModel.permissions) > 0:
 		return "waiting for permission"
-	case chatModel.busy && chatModel.thinking:
-		return "thinking"
 	case chatModel.busy:
-		return "working"
+		return ""
 	}
 	return "idle"
+}
+
+// activityView is the line at the main view's end while a turn runs,
+// empty when none runs or a permission prompt waits.
+func (chatModel model) activityView() string {
+	if !chatModel.busy || chatModel.stopped || len(chatModel.permissions) > 0 || chatModel.agent != "" {
+		return ""
+	}
+	activity := "working"
+	if chatModel.thinking {
+		activity = "thinking"
+	}
+	return chatModel.spinner.View() + " " + statusStyle.Render(activity)
 }
 
 // statusView lists the keys that do something right now, for the part

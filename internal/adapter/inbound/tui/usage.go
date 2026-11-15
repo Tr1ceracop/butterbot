@@ -52,7 +52,7 @@ func (chatModel model) headerContext() string {
 	if !known {
 		return ""
 	}
-	return styledContext(usage) + statusStyle.Render(" · ")
+	return styledContext(usage)
 }
 
 func (chatModel *model) openUsage() {

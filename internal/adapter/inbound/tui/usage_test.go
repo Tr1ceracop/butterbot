@@ -50,14 +50,14 @@ func TestHeaderShowsTheShownAgentsContext(t *testing.T) {
 		t.Errorf("context before any report: %q", header(chatModel))
 	}
 	chatModel = apply(chatModel, domain.ContextChanged{Usage: domain.ContextUsage{UsedTokens: 24000}})
-	if !strings.Contains(header(chatModel), "turn 1 · 24k · ") {
+	if !strings.Contains(header(chatModel), "turn 1 · 24k") {
 		t.Errorf("unknown window: %q", header(chatModel))
 	}
 	chatModel = apply(chatModel,
 		domain.ContextChanged{Usage: domain.ContextUsage{UsedTokens: 24000, WindowTokens: 200000}},
 		domain.ContextChanged{Agent: "a1", Usage: domain.ContextUsage{UsedTokens: 120000, WindowTokens: 200000}},
 	)
-	if !strings.Contains(header(chatModel), "turn 1 · 12% 24k/200k · ") {
+	if !strings.Contains(header(chatModel), "turn 1 · 12% 24k/200k") {
 		t.Errorf("main agent: %q", header(chatModel))
 	}
 	chatModel, _ = press(t, chatModel, command("agent find-callers"))

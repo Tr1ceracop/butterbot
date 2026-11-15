@@ -270,11 +270,15 @@ func TestShowsTheConversation(t *testing.T) {
 		domain.ReplyStreamed{Text: "tests "},
 	)
 	view := plainView(chatModel)
-	for _, want := range []string{"earlier question", "┃ run the tests", "⚙ Ran 1 command", "▸", "All tests", "work · main · haiku", "turn 1 · ", "working", "23f19692", "ctrl+c interrupt"} {
+	for _, want := range []string{"earlier question", "┃ run the tests", "⚙ Ran 1 command", "▸", "All tests", "work · main · haiku", "23f19692", "ctrl+c interrupt"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("view lacks %q:\n%s", want, view)
 		}
 	}
+	if header := headerText(view); !strings.HasSuffix(header, "turn 1") {
+		t.Errorf("header %q", header)
+	}
+	lineWith(t, view, "working")
 
 	chatModel = apply(chatModel,
 		domain.EntryAdded{Entry: domain.AgentReply{Text: "All tests pass."}},
@@ -564,12 +568,21 @@ func TestHeaderStates(t *testing.T) {
 		domain.TurnStarted{Index: 2},
 		domain.ThinkingStreamed{Text: "hm"},
 	)
-	header := headerText(plainView(chatModel))
-	if !strings.Contains(header, "work · main · haiku-5-5") || !strings.Contains(header, "turn 2 · ") || !strings.HasSuffix(header, "thinking") {
+	view := plainView(chatModel)
+	header := headerText(view)
+	if !strings.Contains(header, "work · main · haiku-5-5") || !strings.HasSuffix(header, "turn 2") {
 		t.Errorf("header %q", header)
 	}
+	if line := lineWith(t, view, "thinking"); strings.Contains(line, "turn 2") {
+		t.Errorf("thinking shown in the header, not the chat: %q", line)
+	}
+	chatModel = apply(chatModel, called("b1", "Bash", map[string]any{"command": "ls"}))
+	view = plainView(chatModel)
+	if strings.Contains(view, "thinking") || !strings.Contains(view, "working") {
+		t.Errorf("the agent calls a tool but still thinks:\n%s", view)
+	}
 	chatModel = apply(chatModel, domain.PermissionAsked{Request: domain.PermissionRequested{RequestID: "p", Tool: "Bash"}})
-	view := plainView(chatModel)
+	view = plainView(chatModel)
 	if header := headerText(view); !strings.HasSuffix(header, "waiting for permission") {
 		t.Errorf("header %q", header)
 	}

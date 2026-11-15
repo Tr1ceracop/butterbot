@@ -134,11 +134,12 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
 ```
 
 - **Header:** workspace · branch · model, and the agent shown if not the main
-  one; right: subagents running, turn and state (idle, working, thinking,
-  waiting for permission, stopped).
+  one; right: subagents running, turn and state (idle, waiting for
+  permission, stopped).
 - **Chat:** your messages (`›`), the agent's replies (Markdown once complete),
-  review comments as cards, warnings (`!`), and a permission box above the input
-  (Bash command, Edit/Write as a diff; `y`/`n`).
+  review comments as cards, warnings (`!`), while a turn runs a line saying
+  whether the agent is thinking or working, and a permission box above the
+  input (Bash command, Edit/Write as a diff; `y`/`n`).
 - **Tool groups:** consecutive tool calls form one `⚙` line. Marks: `✗` failed,
   `⊘` denied, `■` interrupted. A subagent's own calls stay out of the chat.
 - **Agents:** `:agents` lists the main agent and the active subagents (and
