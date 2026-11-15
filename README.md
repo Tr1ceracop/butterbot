@@ -48,7 +48,7 @@ into `develop` (no cherry-picks).
 ## Usage
 
 ```
-butterbot [--dir DIR] [--state DIR] [--new] [--yolo] [--no-mouse] [--agent-type claude] [-- claude args…]
+butterbot [--dir DIR] [--state DIR] [--new] [--yolo] [--agent-type claude] [-- claude args…]
 butterbot [flags] --agent -- agent command…
 ```
 
@@ -58,7 +58,6 @@ butterbot [flags] --agent -- agent command…
 | `--state DIR` | keep sessions and snapshots in DIR instead of `<root>/.butterbot` |
 | `--new` | start a new session instead of resuming the newest free one |
 | `--yolo` | skip permission prompts (`--dangerously-skip-permissions`) |
-| `--no-mouse` | start with mouse mode off (`alt+m` toggles) |
 | `--agent-type TYPE` | the agent: `claude` (Claude Code, default; the only one so far) |
 | `--agent` | the arguments after `--` are the agent command, run instead of `claude` |
 
@@ -178,5 +177,4 @@ does the same side by side (delta only).
 
 Mouse mode is on by default: clicks on a `⚙` or turn line open the pane there,
 clicks in the pane select tabs, calls, files and lines, and the wheel scrolls.
-`alt+m` (or starting with `--no-mouse`) turns it off, so the terminal's text
-selection works.
+`alt+m` turns it off, so the terminal's text selection works.

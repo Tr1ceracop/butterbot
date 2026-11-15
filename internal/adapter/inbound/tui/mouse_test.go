@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -56,13 +55,6 @@ func TestMouseOnByDefault(t *testing.T) {
 	}
 	if status := lineWith(t, plainView(chatModel), "enter send"); !strings.Contains(status, "alt+m select text") || strings.Contains(status, "mouse off") {
 		t.Errorf("status %q", status)
-	}
-}
-
-func TestNoMouseOptionStartsWithMouseOff(t *testing.T) {
-	chatModel := newModel(context.Background(), &fakeChat{}, Options{NoMouse: true})
-	if chatModel.mouse || chatModel.View().MouseMode != tea.MouseModeNone {
-		t.Error("mouse on despite NoMouse")
 	}
 }
 
