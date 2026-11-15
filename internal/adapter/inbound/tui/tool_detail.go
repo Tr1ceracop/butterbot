@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -22,7 +24,7 @@ func (chatModel model) detailLines(call *toolCall, width int) []string {
 		if hasChange(call) {
 			lines = append(lines, chatModel.fileChangeDetail(call, width)...)
 		} else {
-			lines = append(lines, genericDetail(call, width)...)
+			lines = append(lines, chatModel.genericDetail(call, width)...)
 		}
 	case domain.ToolRead:
 		lines = append(lines, readDetail(call, chatModel.transcript.rootDir, width)...)
@@ -31,7 +33,7 @@ func (chatModel model) detailLines(call *toolCall, width int) []string {
 	case domain.ToolSubagent:
 		lines = append(lines, chatModel.subagentDetail(call, width)...)
 	default:
-		lines = append(lines, genericDetail(call, width)...)
+		lines = append(lines, chatModel.genericDetail(call, width)...)
 	}
 	if call.finished != nil && call.finished.Truncated {
 		lines = append(lines, dimStyle.Render("… cut at 64 KB"))
@@ -97,7 +99,8 @@ func styledBlock(text string, width int, style lipgloss.Style) []string {
 func (chatModel model) commandDetail(call *toolCall, width int) []string {
 	var lines []string
 	command := call.commandCall()
-	for index, commandLine := range wrapText(plainText(command.Command), width-2) {
+	highlighted := chatModel.cachedHighlight(call.called.ID, "command", plainText(command.Command), languageBash)
+	for index, commandLine := range wrapStyled(highlighted, width-2) {
 		prefix := "  "
 		if index == 0 {
 			prefix = toolStyle.Render("$ ")
@@ -128,7 +131,7 @@ func (chatModel model) commandDetail(call *toolCall, width int) []string {
 	case output != nil && (output.Stdout != "" || output.Stderr != ""):
 		if output.Stdout != "" {
 			lines = append(lines, sectionRule("stdout", width))
-			lines = append(lines, wrapText(plainText(output.Stdout), width)...)
+			lines = append(lines, chatModel.outputLines(call.called.ID, "stdout", output.Stdout, width)...)
 		}
 		if output.Stderr != "" {
 			lines = append(lines, sectionRule("stderr", width))
@@ -294,13 +297,13 @@ func (chatModel model) cachedMarkdown(callID, text string, width int) string {
 	return rendered
 }
 
-// genericDetail covers MCP and every other tool: arguments as indented
-// key/values, then the result.
-func genericDetail(call *toolCall, width int) []string {
+// genericDetail covers MCP and every other tool: arguments as JSON, then
+// the result.
+func (chatModel model) genericDetail(call *toolCall, width int) []string {
 	var lines []string
 	if len(call.called.Input) > 0 {
 		lines = append(lines, sectionRule("arguments", width))
-		lines = append(lines, keyValueLines(call.called.Input, 0, width)...)
+		lines = append(lines, chatModel.argumentLines(call, width)...)
 	}
 	if outcome, done := outcomeLines(call, width); done {
 		return append(lines, outcome...)
@@ -313,42 +316,24 @@ func genericDetail(call *toolCall, width int) []string {
 	if strings.TrimSpace(call.finished.Output) == "" {
 		return append(lines, dimStyle.Render("(empty)"))
 	}
-	return append(lines, wrapText(plainText(call.finished.Output), width)...)
+	return append(lines, chatModel.outputLines(call.called.ID, "result", call.finished.Output, width)...)
 }
 
-func keyValueLines(values map[string]any, depth int, width int) []string {
-	indent := strings.Repeat("  ", depth)
-	var lines []string
-	for _, key := range slices.Sorted(maps.Keys(values)) {
-		lines = append(lines, valueLines(indent+key+": ", values[key], depth, width)...)
+// outputLines pretty-prints output that is JSON, else shows it as text.
+func (chatModel model) outputLines(callID, section, output string, width int) []string {
+	if lines, isJSON := chatModel.jsonBlock(callID, section, plainText(output), width); isJSON {
+		return lines
 	}
-	return lines
+	return wrapText(plainText(output), width)
 }
 
-func valueLines(label string, value any, depth int, width int) []string {
-	keyLabel := dimStyle.Render(label)
-	blockLabel := dimStyle.Render(strings.TrimRight(label, " "))
-	switch typed := value.(type) {
-	case map[string]any:
-		return append([]string{blockLabel}, keyValueLines(typed, depth+1, width)...)
-	case []any:
-		lines := []string{blockLabel}
-		itemIndent := strings.Repeat("  ", depth+1) + "- "
-		for _, element := range typed {
-			lines = append(lines, valueLines(itemIndent, element, depth+1, width)...)
-		}
-		return lines
-	case string:
-		textLines := wrapText(plainText(typed), max(width-lipgloss.Width(label), 10))
-		if len(textLines) == 0 {
-			return []string{keyLabel + `""`}
-		}
-		lines := []string{keyLabel + textLines[0]}
-		continuation := strings.Repeat(" ", lipgloss.Width(label))
-		for _, textLine := range textLines[1:] {
-			lines = append(lines, continuation+textLine)
-		}
-		return lines
+func (chatModel model) argumentLines(call *toolCall, width int) []string {
+	var encoded bytes.Buffer
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(call.called.Input); err != nil {
+		return wrapText(fmt.Sprint(call.called.Input), width)
 	}
-	return []string{keyLabel + fmt.Sprint(value)}
+	return wrapStyled(chatModel.cachedHighlight(call.called.ID, "arguments", encoded.String(), languageJSON), width)
 }

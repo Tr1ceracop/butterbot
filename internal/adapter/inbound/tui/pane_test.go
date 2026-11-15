@@ -386,7 +386,8 @@ func TestReadSearchAndMCPDetails(t *testing.T) {
 	assertContains(t, detailOf(t, chatModel, "r1"), "api/x.go", "lines 10–59", "3 lines read · content collapsed")
 	assertContains(t, detailOf(t, chatModel, "g1"), "pattern: TODO", "path: api", "output_mode: files_with_matches", "Found 2 files · matches collapsed")
 	assertContains(t, detailOf(t, chatModel, "m1"), "atlassian · getJiraIssue · done",
-		"fields:\n  - summary\nissueKey: AB-1\noptions:\n  expand: names", "── result ──", `{"key":"AB-1"}`)
+		"{\n  \"fields\": [\n    \"summary\"\n  ],\n  \"issueKey\": \"AB-1\",\n  \"options\": {\n    \"expand\": \"names\"\n  }\n}",
+		"── result ──", "{\n  \"key\": \"AB-1\"\n}")
 }
 
 func TestSubagentDetail(t *testing.T) {
