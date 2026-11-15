@@ -44,3 +44,11 @@ The flake only sees git-tracked files: `git add` new files before `nix build`.
 
 - Comments: minimal, default none. Only the non-obvious *why*; no change narration.
 - Descriptive names, no single-letter variables (`session`, not `s`).
+
+## Issues & PRs (Forgejo: `tr1ceracop/butterbot`)
+
+- Releases are tracked as milestones (`v0.2.0`, …), not labels.
+- Before working on an issue, make sure it is in a milestone. If it isn't, ask the user which one.
+- Every PR goes in the same milestone as its issue.
+- Label every PR with exactly one type: `bug`, `feature`, `refactor`, `chore`, `docs`, `ci`.
+- The Forgejo MCP tools can't create milestones: use the API with `$FORGEJO_ACCESS_TOKEN`.
