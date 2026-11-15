@@ -182,6 +182,7 @@ func agentEditsModel(t *testing.T) model {
 	return apply(resized(newTestModel(&fakeChat{}), 160, 40),
 		domain.TurnStarted{Index: 1},
 		agentCall("a1", "general-purpose", "edit notes", false),
+		domain.EntryAdded{Entry: domain.SubagentIdentified{ToolUseID: "a1", AgentID: "agent-7"}},
 		callBy("a1", "e1", "Edit", map[string]any{"file_path": "/work/api/notes.txt", "old_string": "beta", "new_string": "BETA"}),
 		domain.EntryAdded{Entry: domain.ToolFinished{ToolUseID: "e1", Edit: located}},
 		callBy("a1", "e2", "Edit", map[string]any{"file_path": "/work/api/notes.txt", "old_string": "gamma", "new_string": ""}),
@@ -232,7 +233,7 @@ func TestCommentOnAnAgentsEditNamesTheAgent(t *testing.T) {
 	if comment.Repo != "api" || comment.Path != "notes.txt" || comment.Turn != 0 {
 		t.Errorf("comment %+v", comment)
 	}
-	if comment.Body != `On the edit of your subagent "general-purpose: edit notes": why upper case?` {
+	if comment.Body != `On the edit of your subagent "general-purpose: edit notes" (agent ID agent-7): why upper case?` {
 		t.Errorf("body %q", comment.Body)
 	}
 }
@@ -291,5 +292,33 @@ func TestAgentsListShowsRunningAgentsUnlessAskedForAll(t *testing.T) {
 	chatModel, _ = press(t, chatModel, command("agents"))
 	if !strings.Contains(lineWith(t, plainView(chatModel), "Explore: look around"), "▸") {
 		t.Errorf("the agent shown is not listed:\n%s", plainView(chatModel))
+	}
+}
+
+func TestAgentViewIsReadOnly(t *testing.T) {
+	chat := &fakeChat{}
+	chatModel := apply(resized(newTestModel(chat), 120, 30),
+		domain.TurnStarted{Index: 1},
+		agentCall("a1", "Explore", "find callers", false),
+	)
+	chatModel = typeText(t, chatModel, "draft for main")
+	chatModel, _ = press(t, chatModel, command("agent find-callers"))
+	if chatModel.inserting {
+		t.Error("still inserting in the agent's view")
+	}
+	view := plainView(chatModel)
+	assertContains(t, view, "Read-only: comments on changes go to the main agent", "j/k scroll")
+	if strings.Contains(view, "draft for main") {
+		t.Errorf("agent view shows the main input:\n%s", view)
+	}
+	chatModel, _ = press(t, chatModel, letter('i'), letter('x'), enterKey)
+	updated, _ := chatModel.Update(tea.PasteMsg{Content: "pasted"})
+	chatModel = updated.(model)
+	if chatModel.inserting || len(chat.sent) != 0 || chatModel.input.Value() != "draft for main" {
+		t.Errorf("inserting %v, sent %q, input %q", chatModel.inserting, chat.sent, chatModel.input.Value())
+	}
+	chatModel, _ = press(t, chatModel, command("agent main"))
+	if !strings.Contains(plainView(chatModel), "draft for main") {
+		t.Errorf("main view lost its draft:\n%s", plainView(chatModel))
 	}
 }

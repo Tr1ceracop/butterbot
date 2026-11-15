@@ -138,6 +138,7 @@ type decoder struct {
 	toolKinds         map[string]domain.ToolKind
 	previousTotalCost float64
 	tasks             map[string]domain.Task
+	identified        map[string]bool
 }
 
 // decode returns the line's events and, for a control request nobody else
@@ -251,8 +252,9 @@ func (decoder *decoder) turnBegan(init envelope) []domain.AgentEvent {
 // A task that starts again under its ID, with a new run ID, is resumed.
 func (decoder *decoder) taskStarted(fields taskFields) []domain.AgentEvent {
 	kind := taskKind(fields.TaskType)
+	events := decoder.identify(kind, fields)
 	if !fields.IsBackgrounded || kind == "" {
-		return nil
+		return events
 	}
 	task := decoder.tasks[fields.TaskID]
 	task.ID = fields.TaskID
@@ -273,7 +275,20 @@ func (decoder *decoder) taskStarted(fields taskFields) []domain.AgentEvent {
 		decoder.tasks = map[string]domain.Task{}
 	}
 	decoder.tasks[task.ID] = task
-	return []domain.AgentEvent{domain.TaskChanged{Task: task}}
+	return append(events, domain.TaskChanged{Task: task})
+}
+
+// identify names a subagent call's agent once, foreground or background:
+// a resumed subagent starts again under the same ID.
+func (decoder *decoder) identify(kind domain.TaskKind, fields taskFields) []domain.AgentEvent {
+	if kind != domain.TaskSubagent || fields.TaskToolUseID == "" || fields.TaskID == "" || decoder.identified[fields.TaskID] {
+		return nil
+	}
+	if decoder.identified == nil {
+		decoder.identified = map[string]bool{}
+	}
+	decoder.identified[fields.TaskID] = true
+	return []domain.AgentEvent{domain.SubagentStarted{ToolUseID: fields.TaskToolUseID, AgentID: fields.TaskID}}
 }
 
 // taskEnded reads the notification that ends a run. Claude sends a

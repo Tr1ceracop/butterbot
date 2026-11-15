@@ -67,6 +67,7 @@ func TestConversationStoreRoundTripsEveryKind(t *testing.T) {
 			},
 			At: time.Date(2026, 11, 14, 9, 32, 0, 0, time.UTC),
 		},
+		domain.SubagentIdentified{ToolUseID: "tool-4", AgentID: "a1"},
 		domain.ToolCalled{ID: "tool-5", Name: "Bash", Action: domain.ToolAction{Kind: domain.ToolCommand}, Before: domain.SnapshotSet{"api": "bbb222"}},
 		domain.ToolFinished{ToolUseID: "tool-5", After: domain.SnapshotSet{"api": "ddd444"}},
 		domain.TurnRecorded{Turn: domain.Turn{Index: 2, ByAgent: true, Before: domain.SnapshotSet{"api": "ddd444"}}},

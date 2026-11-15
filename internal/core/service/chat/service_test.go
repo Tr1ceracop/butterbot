@@ -1745,3 +1745,34 @@ func TestPendingMessagesAreReported(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSubagentsAreIdentifiedInTheLog(t *testing.T) {
+	fixture := newFixture()
+	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.agent.events <- domain.TurnBegan{}
+	fixture.agent.events <- domain.ToolUse{ID: "agent1", Name: "Agent"}
+	fixture.agent.events <- domain.SubagentStarted{ToolUseID: "agent1", AgentID: "a1"}
+	var identified []domain.SubagentIdentified
+	for _, update := range updatesUntil(t, chat, func(update domain.ChatUpdate) bool {
+		added, isEntry := update.(domain.EntryAdded)
+		_, isIdentified := added.Entry.(domain.SubagentIdentified)
+		return isEntry && isIdentified
+	}) {
+		if added, isEntry := update.(domain.EntryAdded); isEntry {
+			if entry, isIdentified := added.Entry.(domain.SubagentIdentified); isIdentified {
+				identified = append(identified, entry)
+			}
+		}
+	}
+	if want := []domain.SubagentIdentified{{ToolUseID: "agent1", AgentID: "a1"}}; !reflect.DeepEqual(identified, want) {
+		t.Errorf("identified %+v, want %+v", identified, want)
+	}
+	fixture.agent.events <- domain.TurnEnded{Status: domain.TurnSucceeded}
+	updatesUntil(t, chat, isTurnRecorded)
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}

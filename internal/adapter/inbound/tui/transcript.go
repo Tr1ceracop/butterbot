@@ -81,6 +81,9 @@ type transcript struct {
 	// task by the call that started it, which a resumed run may change.
 	tasks      map[string]*domain.Task
 	taskOfCall map[string]string
+	// agentIDs holds the agent's own ID for each subagent, by the call that
+	// started it.
+	agentIDs map[string]string
 	// rootDir is cut from paths, which tools report absolute.
 	rootDir string
 }
@@ -111,6 +114,11 @@ func (transcript *transcript) add(entry domain.ChatEntry) {
 		transcript.items = append(transcript.items, item{kind: turnItem, turn: entry.Turn})
 	case domain.TaskUpdated:
 		transcript.updateTask(entry.Task)
+	case domain.SubagentIdentified:
+		if transcript.agentIDs == nil {
+			transcript.agentIDs = map[string]string{}
+		}
+		transcript.agentIDs[entry.ToolUseID] = entry.AgentID
 	}
 }
 

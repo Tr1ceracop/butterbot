@@ -96,6 +96,12 @@ type TurnRecorded struct {
 	Turn Turn
 }
 
+// SubagentIdentified logs the agent's own ID for a subagent call.
+type SubagentIdentified struct {
+	ToolUseID string
+	AgentID   string
+}
+
 // TaskUpdated logs a background task's new state.
 type TaskUpdated struct {
 	Task Task
@@ -104,6 +110,7 @@ type TaskUpdated struct {
 
 func (UserText) chatEntry()           {}
 func (TaskUpdated) chatEntry()        {}
+func (SubagentIdentified) chatEntry() {}
 func (AgentReply) chatEntry()         {}
 func (ToolCalled) chatEntry()         {}
 func (ToolFinished) chatEntry()       {}

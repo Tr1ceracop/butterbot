@@ -380,6 +380,8 @@ func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent
 		session.takeMessage(ctx)
 	case domain.TaskChanged:
 		session.changeTask(event.Task)
+	case domain.SubagentStarted:
+		session.log(domain.SubagentIdentified{ToolUseID: event.ToolUseID, AgentID: event.AgentID})
 	case domain.SessionStarted:
 		session.bind(event.SessionID)
 		session.publish(domain.SessionBound{SessionID: event.SessionID, Model: event.Model})

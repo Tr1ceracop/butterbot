@@ -150,9 +150,10 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
   and in Changes its own changes from the snapshots of its calls, marked when
   they overlap with other agents' calls (sessions logged without call
   snapshots fall back to its edits, located in the file, and its commands).
-  Messages and review
-  comments always go to the main agent; a comment on a subagent's edit names
-  the subagent.
+  A subagent's view is read-only: it has no input, since Claude Code's
+  `-p` mode cannot message a subagent directly. Review comments go to the
+  main agent; a comment on a subagent's edit names the subagent and its
+  agent ID, so the main agent can pass it on.
 - **Right pane:** hidden by default. **Tools** lists every call by turn, with the
   selected call's detail below (command and output, edits as diffs, a
   subagent's calls and report). **Changes** lists changed files by repo with the

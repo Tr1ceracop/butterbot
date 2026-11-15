@@ -31,6 +31,7 @@ const (
 	inputFrameHeight = 3
 
 	inputPlaceholder = "Message the agent…"
+	readOnlyNote     = "Read-only: comments on changes go to the main agent · :agent main to write"
 
 	// liveRefreshInterval reloads a shown diff that ends at the worktree,
 	// which the agent's commands may change without a call finishing.
@@ -248,7 +249,9 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return chatModel, nil
 	}
 	var inputCmd, commentCmd tea.Cmd
-	chatModel.input, inputCmd = chatModel.input.Update(msg)
+	if chatModel.agent == "" {
+		chatModel.input, inputCmd = chatModel.input.Update(msg)
+	}
 	if chatModel.diffPane.review.composing {
 		chatModel.commentInput, commentCmd = chatModel.commentInput.Update(msg)
 	}
@@ -341,7 +344,7 @@ func (chatModel *model) interruptOrClear() {
 		chatModel.awaitingTurn = false
 		chatModel.report(chatModel.chat.Interrupt(chatModel.ctx))
 		chatModel.notice = "interrupted"
-	case chatModel.input.Value() != "":
+	case chatModel.input.Value() != "" && chatModel.agent == "":
 		chatModel.input.Reset()
 	default:
 		chatModel.notice = "nothing to interrupt; :q quits"
@@ -351,12 +354,15 @@ func (chatModel *model) interruptOrClear() {
 // handleNormalKey edits the input like vim's normal mode and sends it on
 // enter. j and k move through the input; above its first line k scrolls
 // the chat, and j hands back to the input once the chat is at its end.
+// A subagent's view has no input: j and k only scroll.
 func (chatModel *model) handleNormalKey(keystroke string) tea.Cmd {
-	scrolling := chatModel.scrolling
+	scrolling := chatModel.scrolling || chatModel.agent != ""
 	chatModel.scrolling = false
 	switch keystroke {
 	case "enter":
-		chatModel.send()
+		if chatModel.agent == "" {
+			chatModel.send()
+		}
 		return nil
 	case "tab":
 		if chatModel.pane.open {
@@ -387,6 +393,9 @@ func (chatModel *model) handleNormalKey(keystroke string) tea.Cmd {
 			chatModel.viewport.ScrollDown(1)
 			return nil
 		}
+	}
+	if chatModel.agent != "" {
+		return nil
 	}
 	_, insert := editNormal(&chatModel.input, &chatModel.pendingKey, keystroke)
 	if insert {
@@ -580,8 +589,20 @@ func (chatModel model) chatView() string {
 	if prompt := chatModel.permissionView(); prompt != "" {
 		parts = append(parts, prompt)
 	}
-	parts = append(parts, "", inputBoxStyle.Width(chatModel.chatContentWidth()).Render(chatModel.input.View()))
+	parts = append(parts, "", inputBoxStyle.Width(chatModel.chatContentWidth()).Render(chatModel.inputView()))
 	return chatMarginStyle.Render(strings.Join(parts, "\n"))
+}
+
+// inputView is the input, or in a subagent's view, which only the main
+// agent can be messaged from, a note in its place.
+func (chatModel model) inputView() string {
+	if chatModel.agent == "" {
+		return chatModel.input.View()
+	}
+	note := truncate(readOnlyNote, max(chatModel.chatContentWidth()-inputFrameWidth, 1))
+	lines := make([]string, inputHeight)
+	lines[0] = dimStyle.Render(note)
+	return strings.Join(lines, "\n")
 }
 
 // headerView names the workspace, its branch and model, and on the right
@@ -665,6 +686,14 @@ func (chatModel model) statusView() string {
 		keys = []string{"y allow", "n deny"}
 		if chatModel.canInterrupt() {
 			keys = append(keys, "ctrl+c interrupt")
+		}
+	case chatModel.agent != "":
+		keys = []string{"j/k scroll", ": command"}
+		if chatModel.interruptible() {
+			keys = append(keys, "ctrl+c interrupt")
+		}
+		if chatModel.pane.open {
+			keys = append(keys, "tab pane")
 		}
 	default:
 		keys = []string{"i insert", "enter send", ": command"}

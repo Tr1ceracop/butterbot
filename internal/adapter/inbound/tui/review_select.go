@@ -214,9 +214,13 @@ func (chatModel *model) handleCommentKey(msg tea.KeyPressMsg) tea.Cmd {
 func (chatModel *model) sendComment(body string) {
 	pending := chatModel.diffPane.review.pending
 	// Comments always go to the main agent, which has to know whose edit
-	// they are about.
+	// they are about, and the ID to message that subagent.
 	if call := chatModel.transcript.agentCall(pending.agent); call != nil {
-		body = fmt.Sprintf("On the edit of your subagent %q: %s", agentName(call), body)
+		subagent := fmt.Sprintf("%q", agentName(call))
+		if agentID := chatModel.transcript.agentIDs[pending.agent]; agentID != "" {
+			subagent += fmt.Sprintf(" (agent ID %s)", agentID)
+		}
+		body = fmt.Sprintf("On the edit of your subagent %s: %s", subagent, body)
 	}
 	comment, err := domain.NewReviewComment(pending.file, pending.turn, pending.snapshot, pending.from, pending.to, body)
 	if err == nil {

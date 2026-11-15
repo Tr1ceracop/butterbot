@@ -140,6 +140,13 @@ type TaskChanged struct {
 	Task Task
 }
 
+// SubagentStarted gives a subagent call the agent's own ID for the
+// subagent, the one a message to it names.
+type SubagentStarted struct {
+	ToolUseID string
+	AgentID   string
+}
+
 // AgentWarning is a line the agent's process wrote to stderr.
 type AgentWarning struct {
 	Text string
@@ -161,6 +168,7 @@ func (TurnEnded) agentEvent()           {}
 func (TurnBegan) agentEvent()           {}
 func (MessageTaken) agentEvent()        {}
 func (TaskChanged) agentEvent()         {}
+func (SubagentStarted) agentEvent()     {}
 func (PermissionRequested) agentEvent() {}
 func (AgentWarning) agentEvent()        {}
 func (AgentExited) agentEvent()         {}

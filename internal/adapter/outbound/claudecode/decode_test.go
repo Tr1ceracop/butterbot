@@ -489,3 +489,22 @@ func TestDecodeTaskEndsOnce(t *testing.T) {
 		t.Errorf("tasks %+v", tasks)
 	}
 }
+
+func TestDecodeIdentifiesSubagentsOnce(t *testing.T) {
+	for _, testCase := range []struct {
+		fixture string
+		want    []domain.SubagentStarted
+	}{
+		{"subagent_edits.jsonl", []domain.SubagentStarted{{ToolUseID: "toolu_017bP5UofLi8PY7AVhAirNQT", AgentID: "a2c0d4e98b37a8136"}}},
+		// The subagent is resumed under its ID; its background commands are no subagents.
+		{"background.jsonl", []domain.SubagentStarted{{ToolUseID: "toolu_01GM4HpxaQBtDGE8v5RzxsHx", AgentID: "a9264c69aa8bdddaf"}}},
+		{"tools.jsonl", nil},
+	} {
+		t.Run(testCase.fixture, func(t *testing.T) {
+			events, _ := decodeFixture(t, testCase.fixture)
+			if got := eventsOf[domain.SubagentStarted](events); !reflect.DeepEqual(got, testCase.want) {
+				t.Errorf("got %+v, want %+v", got, testCase.want)
+			}
+		})
+	}
+}

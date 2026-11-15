@@ -326,9 +326,8 @@ func (chatModel *model) openAgent(agentID string) {
 	}
 	chatModel.agentOffsets[chatModel.agent] = chatModel.viewport.YOffset()
 	chatModel.agent = agentID
-	chatModel.input.Placeholder = inputPlaceholder
 	if agentID != "" {
-		chatModel.input.Placeholder = "Message the main agent…"
+		chatModel.inserting, chatModel.scrolling = false, false
 	}
 	chatModel.agentsView = agentsView{}
 	chatModel.pane.selectedID, chatModel.pane.listOffset = "", 0
