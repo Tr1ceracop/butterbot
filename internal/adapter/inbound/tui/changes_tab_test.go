@@ -357,6 +357,26 @@ func TestCommentEdgeCases(t *testing.T) {
 	}
 }
 
+func TestNewlineKeysInsertANewlineInTheComment(t *testing.T) {
+	for name, newlineKey := range newlineKeys {
+		t.Run(name, func(t *testing.T) {
+			chat := changesChat()
+			chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), ctrlD, enterKey, letter('c'))
+			assertContains(t, lineWith(t, plainView(chatModel), "enter send"), "ctrl+j newline", "esc cancel")
+			chatModel = typeText(t, chatModel, "first")
+			chatModel = pressAndRun(t, chatModel, newlineKey)
+			chatModel = typeText(t, chatModel, "second")
+			if len(chat.reviews) != 0 || !chatModel.diffPane.review.composing {
+				t.Fatalf("%s sent %+v", newlineKey, chat.reviews)
+			}
+			pressAndRun(t, chatModel, enterKey)
+			if len(chat.reviews) != 1 || chat.reviews[0][0].Body != "first\nsecond" {
+				t.Errorf("reviews %+v", chat.reviews)
+			}
+		})
+	}
+}
+
 func TestCommentedLinesFromHistoryAreMarked(t *testing.T) {
 	chat := changesChat()
 	chat.history = []domain.ChatEntry{domain.UserComments{Comments: []domain.ReviewComment{{Repo: "api", Path: "y.go", Excerpt: []domain.DiffLine{addedLine(1, "hello")}}}}}

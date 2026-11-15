@@ -551,7 +551,7 @@ func (chatModel model) changesKeys() []string {
 	review := chatModel.diffPane.review
 	switch {
 	case review.composing:
-		return []string{"enter send", "shift+enter newline", "esc cancel"}
+		return []string{"enter send", chatModel.newlineHint(), "esc cancel"}
 	case review.selecting:
 		return []string{"j/k extend", "c comment", "esc cancel"}
 	case chatModel.diffPane.linesFocused:

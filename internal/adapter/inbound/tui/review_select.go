@@ -3,7 +3,6 @@ package tui
 import (
 	"strings"
 
-	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -67,7 +66,7 @@ func newCommentInput() textarea.Model {
 	input.Prompt = ""
 	input.CharLimit = 0
 	input.SetHeight(inputHeight)
-	input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
+	input.KeyMap.InsertNewline = newlineBinding()
 	inputStyles := input.Styles()
 	inputStyles.Focused.CursorLine = lipgloss.NewStyle()
 	input.SetStyles(inputStyles)

@@ -127,6 +127,41 @@ var (
 	ctrlC    = tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
 )
 
+var newlineKeys = map[string]tea.KeyPressMsg{
+	"shift+enter": {Code: tea.KeyEnter, Mod: tea.ModShift},
+	"alt+enter":   {Code: tea.KeyEnter, Mod: tea.ModAlt},
+	"ctrl+j":      {Code: 'j', Mod: tea.ModCtrl},
+}
+
+func TestNewlineKeysInsertANewlineInTheInput(t *testing.T) {
+	for name, newlineKey := range newlineKeys {
+		t.Run(name, func(t *testing.T) {
+			chat := &fakeChat{}
+			chatModel := typeText(t, newTestModel(chat), "first")
+			chatModel, _ = press(t, chatModel, newlineKey)
+			chatModel = typeText(t, chatModel, "second")
+			if len(chat.sent) != 0 {
+				t.Fatalf("%s sent %q", newlineKey, chat.sent)
+			}
+			press(t, chatModel, enterKey)
+			if len(chat.sent) != 1 || chat.sent[0] != "first\nsecond" {
+				t.Errorf("sent %q", chat.sent)
+			}
+		})
+	}
+}
+
+func TestNewlineHintFollowsKeyDisambiguation(t *testing.T) {
+	chatModel := newTestModel(&fakeChat{})
+	assertContains(t, lineWith(t, plainView(chatModel), "enter send"), "ctrl+j newline")
+	updated, _ := chatModel.Update(tea.KeyboardEnhancementsMsg{Flags: 1})
+	chatModel = updated.(model)
+	assertContains(t, lineWith(t, plainView(chatModel), "enter send"), "shift+enter newline")
+	updated, _ = chatModel.Update(tea.KeyboardEnhancementsMsg{Flags: 0})
+	chatModel = updated.(model)
+	assertContains(t, lineWith(t, plainView(chatModel), "enter send"), "ctrl+j newline")
+}
+
 func TestSendsInputOnEnter(t *testing.T) {
 	chat := &fakeChat{}
 	chatModel := typeText(t, newTestModel(chat), "fix it")

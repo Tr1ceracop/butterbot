@@ -94,6 +94,9 @@ type model struct {
 	diffs        map[diffKey]*loadedDiff
 	commented    map[lineMark]bool
 	commentInput textarea.Model
+	// shiftEnterDistinct is set once the terminal confirms key
+	// disambiguation; without it shift+enter may arrive as a plain enter.
+	shiftEnterDistinct bool
 }
 
 func newModel(ctx context.Context, chat port.ChatSession, options Options) model {
@@ -103,7 +106,7 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 	input.Prompt = ""
 	input.CharLimit = 0
 	input.SetHeight(inputHeight)
-	input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
+	input.KeyMap.InsertNewline = newlineBinding()
 	inputStyles := input.Styles()
 	inputStyles.Focused.CursorLine = lipgloss.NewStyle()
 	input.SetStyles(inputStyles)
@@ -173,6 +176,9 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			chatModel.notice = "host view: " + msg.err.Error()
 		}
+		return chatModel, nil
+	case tea.KeyboardEnhancementsMsg:
+		chatModel.shiftEnterDistinct = msg.SupportsKeyDisambiguation()
 		return chatModel, nil
 	case tea.WindowSizeMsg:
 		chatModel.width, chatModel.height = msg.Width, msg.Height
@@ -549,7 +555,7 @@ func (chatModel model) statusView() string {
 			keys = append(keys, "esc interrupt")
 		}
 	default:
-		keys = []string{"enter send", "shift+enter newline"}
+		keys = []string{"enter send", chatModel.newlineHint()}
 		if chatModel.interruptible() {
 			keys = append(keys, "esc interrupt")
 		}
@@ -596,6 +602,22 @@ func (chatModel model) statusView() string {
 	left = ansi.Truncate(left, max(chatModel.width-lipgloss.Width(right)-1, 1), "…")
 	gap := max(chatModel.width-lipgloss.Width(left)-lipgloss.Width(right), 1)
 	return left + strings.Repeat(" ", gap) + right
+}
+
+// newlineBinding lists fallbacks for shift+enter: without key disambiguation
+// (e.g. tmux without extended-keys) the terminal sends it as a plain enter.
+func newlineBinding() key.Binding {
+	return key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
+}
+
+// newlineHint names shift+enter only once the terminal answered the Kitty
+// keyboard query; one that doesn't may still distinguish it via
+// modifyOtherKeys, but ctrl+j works everywhere.
+func (chatModel model) newlineHint() string {
+	if chatModel.shiftEnterDistinct {
+		return "shift+enter newline"
+	}
+	return "ctrl+j newline"
 }
 
 func (chatModel model) quitQuestion() string {
