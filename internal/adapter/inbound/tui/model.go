@@ -117,7 +117,7 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 		chat:         chat,
 		name:         options.Name,
 		branch:       options.Branch,
-		mouse:        !options.NoMouse,
+		mouse:        true,
 		spinner:      spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(toolStyle)),
 		transcript:   transcript{rootDir: options.RootDir},
 		viewport:     viewport.New(),
