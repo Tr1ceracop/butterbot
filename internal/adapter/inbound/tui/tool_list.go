@@ -265,6 +265,9 @@ func callArgument(call *toolCall, rootDir string) string {
 	action := call.called.Action
 	switch {
 	case action.Kind == domain.ToolCommand && action.Command != nil:
+		if description := firstLine(action.Command.Description); description != "" {
+			return description
+		}
 		return firstLine(action.Command.Command)
 	case action.Kind == domain.ToolRead, action.Kind == domain.ToolEdit, action.Kind == domain.ToolWrite:
 		return relativePath(action.Path, rootDir)
@@ -280,17 +283,24 @@ func callArgument(call *toolCall, rootDir string) string {
 		subagent := call.subagentCall()
 		return joinNonEmpty(" · ", subagent.AgentType, subagent.Description)
 	}
-	firstText := ""
-	for _, key := range slices.Sorted(maps.Keys(call.called.Input)) {
-		if value, isText := call.called.Input[key].(string); isText && value != "" {
-			firstText = firstLine(value)
-			break
+	summary := inputSummary(call.called.Input)
+	if mcp, isMCP := call.mcpCall(); isMCP {
+		return joinNonEmpty(" · ", mcp.Server, summary)
+	}
+	return summary
+}
+
+// inputSummary prefers the input's description, else its first text field.
+func inputSummary(input map[string]any) string {
+	if description, isText := input["description"].(string); isText && strings.TrimSpace(description) != "" {
+		return firstLine(description)
+	}
+	for _, key := range slices.Sorted(maps.Keys(input)) {
+		if value, isText := input[key].(string); isText && value != "" {
+			return firstLine(value)
 		}
 	}
-	if mcp, isMCP := call.mcpCall(); isMCP {
-		return joinNonEmpty(" · ", mcp.Server, firstText)
-	}
-	return firstText
+	return ""
 }
 
 // callStat is the list's short figure: lines changed, calls of a

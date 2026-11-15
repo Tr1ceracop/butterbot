@@ -168,7 +168,7 @@ func TestToolListGroupsCallsUnderTurns(t *testing.T) {
 		"✓ Read api/x.go 0.1s",
 		"turn 2",
 		"✓ Edit api/x.go +1 −1",
-		"✓ Bash go test ./... … 1.2s",
+		"✓ Bash Run the tests 1.2s",
 		"▸ ✓ Agent Explore · find callers 2 calls · 6.6s",
 		"⊘ Write new.txt",
 	}
@@ -440,5 +440,28 @@ func TestSidesOfKeepsLineNumbers(t *testing.T) {
 	})
 	if before != "\na\n\n\nc" || after != "\na\nb\n\n\nd\n" {
 		t.Errorf("before %q, after %q", before, after)
+	}
+}
+
+func TestToolListShowsTheCallsDescription(t *testing.T) {
+	chatModel := apply(newTestModel(&fakeChat{}),
+		domain.TurnStarted{Index: 1},
+		called("b1", "Bash", map[string]any{"command": "cd /work && nix develop -c go test ./...", "description": "Run the tests"}),
+		called("b2", "Bash", map[string]any{"command": "make\nmake install"}),
+		called("m1", "mcp__docs__lookup", map[string]any{"query": "ports", "description": "Find the port docs"}),
+		called("m2", "mcp__docs__lookup", map[string]any{"query": "adapters"}),
+		called("x1", "Custom", map[string]any{"description": "Do the custom thing", "argument": "a"}),
+	)
+	want := map[string]string{
+		"b1": "Run the tests",
+		"b2": "make …",
+		"m1": "docs · Find the port docs",
+		"m2": "docs · adapters",
+		"x1": "Do the custom thing",
+	}
+	for id, argument := range want {
+		if got := callArgument(chatModel.transcript.calls[id], "/work"); got != argument {
+			t.Errorf("%s: %q, want %q", id, got, argument)
+		}
 	}
 }
