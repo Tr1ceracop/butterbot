@@ -56,6 +56,8 @@ func (chatModel model) chatPointer(column, bodyRow int) pointer {
 	switch {
 	case chatModel.agentsView.open:
 		return pointer{area: agentsArea, column: column, row: bodyRow}
+	case chatModel.usageOpen:
+		return pointer{}
 	case bodyRow < chatModel.viewport.Height():
 		return pointer{area: transcriptArea, column: column, row: bodyRow}
 	case bodyRow >= chatModel.viewport.Height()+chatModel.promptHeight():

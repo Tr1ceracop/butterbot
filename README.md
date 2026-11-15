@@ -154,6 +154,12 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
   `-p` mode cannot message a subagent directly. Review comments go to the
   main agent; a comment on a subagent's edit names the subagent and its
   agent ID, so the main agent can pass it on.
+- **Usage:** the header shows the shown agent's context, e.g. `12% 24k/200k`
+  (green below 20%, yellow to 50%, red above; only the tokens until the
+  first turn ends, as Claude Code reports the window size with it);
+  `:agents` lists every agent's.
+  `:usage` shows each agent's context, the session's turns, cost and
+  duration, and the five-hour and seven-day rate limits.
 - **Right pane:** hidden by default. **Tools** lists every call by turn, with the
   selected call's detail below (command and output, edits as diffs, a
   subagent's calls and report). **Changes** lists changed files by repo with the
@@ -184,6 +190,7 @@ butterbot starts in **normal** mode, like vim. The status bar shows the mode.
 | `:agents` | list the agents |
 | `:agent <name>` | show an agent's view; `main` for the main agent |
 | `:tooluse` / `:changes` | open the pane on Tools / Changes |
+| `:usage` | context size per agent, session totals, rate limits |
 | `:mouse on` / `:mouse off` | mouse mode |
 | `:q` / `:quit` | quit; asks first while a turn or background tasks run |
 

@@ -129,6 +129,12 @@ type model struct {
 	agentOffsets map[string]int
 	agentsView   agentsView
 	agentFilter  agentFilter
+	// contexts holds each agent's context usage by agent, like agent;
+	// shared by copies like changes.
+	contexts   map[string]domain.ContextUsage
+	rateLimits []domain.RateLimit
+	// usageOpen shows :usage instead of the chat.
+	usageOpen bool
 
 	// The editor in focus, the input or the comment editor, is in normal
 	// mode unless inserting. scrolling is normal mode's k gone past the
@@ -171,6 +177,7 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 		liveInterval:     liveRefreshInterval,
 		diffs:            map[diffKey]*loadedDiff{},
 		commented:        map[lineMark]bool{},
+		contexts:         map[string]domain.ContextUsage{},
 		commentInput:     newCommentInput(),
 		background:       options.Theme.backgroundColor(),
 		themedBackground: options.Theme.backgroundColor() != nil,
@@ -358,6 +365,11 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		chatModel.layout(false)
 		return chatModel, nil
 	}
+	if chatModel.usageOpen {
+		chatModel.handleUsageKey(keystroke)
+		chatModel.layout(false)
+		return chatModel, nil
+	}
 	if chatModel.paneHasKeys() {
 		return chatModel.handlePaneKey(msg)
 	}
@@ -496,6 +508,10 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 		}
 	case domain.TasksChanged:
 		chatModel.runningTasks = update.Running
+	case domain.ContextChanged:
+		chatModel.contexts[update.Agent] = update.Usage
+	case domain.RateLimitsChanged:
+		chatModel.rateLimits = update.Limits
 	case domain.PermissionAsked:
 		chatModel.permissions = append(chatModel.permissions, update.Request)
 	case domain.ChatWarning:
@@ -626,6 +642,9 @@ func (chatModel model) bodyView() string {
 		if chatModel.agentsView.open {
 			chatLines = chatModel.agentsListLines(chatModel.chatWidth(), height)
 		}
+		if chatModel.usageOpen {
+			chatLines = chatModel.usageLines(chatModel.chatWidth(), height)
+		}
 		paneLines := chatModel.paneView(chatModel.paneWidth(), height)
 		separator := dimStyle.Render("│")
 		for index := range chatLines {
@@ -636,6 +655,8 @@ func (chatModel model) bodyView() string {
 		return strings.Join(chatModel.paneView(width, height), "\n")
 	case chatModel.agentsView.open:
 		return strings.Join(chatModel.agentsListLines(width, height), "\n")
+	case chatModel.usageOpen:
+		return strings.Join(chatModel.usageLines(width, height), "\n")
 	}
 	return chatModel.chatView()
 }
@@ -690,8 +711,9 @@ func (chatModel model) headerView() string {
 		spinnerFrame = ansiStrip(chatModel.spinner.View()) + " "
 	}
 	state := chatModel.state()
-	rightText := statusStyle.Render(turn) + toolStyle.Render(spinnerFrame) + statusStyle.Render(state)
-	rightWidth := lipgloss.Width(turn + spinnerFrame + state)
+	contextUsage := chatModel.headerContext()
+	rightText := statusStyle.Render(turn) + contextUsage + toolStyle.Render(spinnerFrame) + statusStyle.Render(state)
+	rightWidth := lipgloss.Width(turn+spinnerFrame+state) + lipgloss.Width(contextUsage)
 	frameWidth := max(chatModel.width-2*headerMargin-headerIconWidth-1, inputFrameWidth+1)
 	room := frameWidth - inputFrameWidth
 	left = truncate(left, max(room-rightWidth-1, 10))
@@ -740,6 +762,8 @@ func (chatModel model) statusView() string {
 		if chatModel.agentFilter.showAll {
 			keys[3] = "a active"
 		}
+	case chatModel.usageOpen:
+		keys = []string{"esc back"}
 	case chatModel.paneHasKeys():
 		keys = chatModel.paneKeys()
 	case chatModel.stopped:

@@ -284,6 +284,9 @@ func (chatModel model) agentRowLine(row agentRow, width int, selected bool) stri
 		parts = append(parts, fmt.Sprintf("%d %s", count, plural(count, "call", "calls")))
 		facts = strings.Join(parts, " · ")
 	}
+	if usage, known := chatModel.contexts[row.agentID]; known {
+		facts = joinNonEmpty(" · ", facts, contextLabel(usage))
+	}
 	marker := "  "
 	if row.agentID == chatModel.agent {
 		marker = "▸ "

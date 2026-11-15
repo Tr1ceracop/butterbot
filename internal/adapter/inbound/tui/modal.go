@@ -20,7 +20,7 @@ type commandLine struct {
 }
 
 // commandNames are the commands, in the order completion offers them.
-var commandNames = []string{"agents", "agent", "changes", "tooluse", "mouse", "quit", "q"}
+var commandNames = []string{"agents", "agent", "changes", "tooluse", "usage", "mouse", "quit", "q"}
 
 // completions are the whole command lines that complete text: commands,
 // then an agent's handle or a mode as their argument.
@@ -127,15 +127,20 @@ func (chatModel *model) runCommand(text string) tea.Cmd {
 	case "q", "quit":
 		return chatModel.quit()
 	case "agents":
+		chatModel.usageOpen = false
 		chatModel.openAgentsList()
+	case "usage":
+		chatModel.openUsage()
 	case "agent":
 		agentID, known := chatModel.transcript.agentByHandle(argument)
 		if !known {
 			chatModel.notice = "no agent " + argument + ": :agents lists them"
 			return nil
 		}
+		chatModel.usageOpen = false
 		chatModel.openAgent(agentID)
 	case "changes", "tooluse":
+		chatModel.usageOpen = false
 		tab := toolsTab
 		if name == "changes" {
 			tab = changesTab
