@@ -6,12 +6,13 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 )
 
-// commentEditorHeight is the editor's title line and its text area.
-const commentEditorHeight = inputHeight + 1
+// commentEditorHeight is the editor's title line and its framed text area.
+const commentEditorHeight = 1 + inputHeight + 2
 
 // reviewState is a line selection in the Changes tab and the comment on it.
 type reviewState struct {
@@ -63,10 +64,13 @@ func newCommentInput() textarea.Model {
 	input := textarea.New()
 	input.Placeholder = "Comment on the selected lines…"
 	input.ShowLineNumbers = false
-	input.Prompt = "› "
+	input.Prompt = ""
 	input.CharLimit = 0
 	input.SetHeight(inputHeight)
 	input.KeyMap.InsertNewline = key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"))
+	inputStyles := input.Styles()
+	inputStyles.Focused.CursorLine = lipgloss.NewStyle()
+	input.SetStyles(inputStyles)
 	return input
 }
 
@@ -216,6 +220,23 @@ func (chatModel model) commentEditorLines(width int) []string {
 			location += ":-" + removedLines
 		}
 	}
-	lines := []string{cardTitleStyle.Render(truncate("comment on "+location, width))}
-	return append(lines, strings.Split(chatModel.commentInput.View(), "\n")...)
+	indent := strings.Repeat(" ", diffGutterWidth)
+	editorWidth := max(width-diffGutterWidth, inputFrameWidth+1)
+	lines := []string{indent + cardTitleStyle.Render(truncate("comment on "+location, editorWidth))}
+	box := inputBoxStyle.Width(editorWidth).Render(chatModel.commentInput.View())
+	for line := range strings.SplitSeq(box, "\n") {
+		lines = append(lines, indent+line)
+	}
+	return lines
+}
+
+// keepCommentInView limits a diff offset while composing, so the
+// selection's last row and the editor drawn below it stay on screen.
+func (state changesState) keepCommentInView(offset, rowsHeight int) int {
+	if !state.review.composing {
+		return offset
+	}
+	from, to := state.review.rangeOf(state.cursor)
+	offset = min(offset, from)
+	return max(offset, to-rowsHeight+1)
 }

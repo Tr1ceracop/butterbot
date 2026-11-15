@@ -402,7 +402,7 @@ func (chatModel *model) layout(resized bool) {
 	following := chatModel.viewport.AtBottom() || resized
 	chatWidth := chatModel.chatContentWidth()
 	chatModel.input.SetWidth(max(chatWidth-inputFrameWidth, 1))
-	chatModel.commentInput.SetWidth(chatModel.paneWidth())
+	chatModel.commentInput.SetWidth(max(chatModel.paneWidth()-diffGutterWidth-inputFrameWidth, 1))
 	transcriptHeight := chatModel.bodyHeight() - inputHeight - inputFrameHeight - chatModel.promptHeight()
 	chatModel.viewport.SetWidth(chatWidth)
 	chatModel.viewport.SetHeight(max(transcriptHeight, 1))

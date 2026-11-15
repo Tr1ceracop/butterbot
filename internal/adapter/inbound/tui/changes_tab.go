@@ -13,6 +13,10 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
 
+// diffGutterWidth is the cursor/selection cell and the comment marker cell
+// in front of each diff row.
+const diffGutterWidth = 2
+
 // changesScope picks the Changes tab's diff: the whole branch, one turn,
 // or the changes after a turn, before the next (between).
 type changesScope struct {
@@ -365,8 +369,8 @@ func (chatModel model) shownRows() []domain.DiffRow {
 	return fileRows(diff, fileIndex)
 }
 
-// diffRowsHeight is how many diff rows fit below the fallback note and
-// above the comment editor.
+// diffRowsHeight is how many diff rows fit below the fallback note, next
+// to the comment editor when one is open.
 func (chatModel model) diffRowsHeight() int {
 	loaded := chatModel.shownDiff()
 	if loaded == nil || loaded.pending {
@@ -420,6 +424,7 @@ func (chatModel *model) syncChanges() {
 		diffOffset = min(diffOffset, state.cursor)
 		diffOffset = max(diffOffset, state.cursor-rowsHeight+1)
 	}
+	diffOffset = state.keepCommentInView(diffOffset, rowsHeight)
 	state.diffOffset = max(min(diffOffset, len(diffRows)-rowsHeight), 0)
 }
 
@@ -454,10 +459,14 @@ func (chatModel *model) stepFile(delta int) {
 func (chatModel *model) scrollDiff(delta int) {
 	state := &chatModel.diffPane
 	rowCount := len(chatModel.shownRows())
-	if state.linesFocused {
+	rowsHeight := chatModel.diffRowsHeight()
+	// The open editor's comment is fixed: moving the cursor would only move
+	// the highlighted selection away from it.
+	if state.linesFocused && !state.review.composing {
 		state.cursor = max(min(state.cursor+delta, rowCount-1), 0)
 	}
-	state.diffOffset = max(min(state.diffOffset+delta, rowCount-chatModel.diffRowsHeight()), 0)
+	offset := state.keepCommentInView(state.diffOffset+delta, rowsHeight)
+	state.diffOffset = max(min(offset, rowCount-rowsHeight), 0)
 }
 
 // handleChangesKey takes the Changes tab's keys; false leaves the key to
@@ -575,7 +584,7 @@ func (chatModel model) changesLines(width, height int) []string {
 	state := chatModel.diffPane
 	rows := changeRows(loaded.diffs)
 	selected := state.selectedRow(loaded, rows)
-	listHeight, diffHeight := paneHeights(height+1, len(rows))
+	listHeight, _ := paneHeights(height+1, len(rows))
 	var lines []string
 	for index := state.listOffset; index < min(state.listOffset+listHeight, len(rows)); index++ {
 		lines = append(lines, renderChangeRow(loaded.diffs[rows[index].diffIndex], rows[index], width, index == selected))
@@ -584,10 +593,10 @@ func (chatModel model) changesLines(width, height int) []string {
 		lines = append(lines, "")
 	}
 	lines = append(lines, dimStyle.Render(strings.Repeat("─", width)))
-	return append(lines, chatModel.diffLines(width, diffHeight)...)
+	return append(lines, chatModel.diffLines(width)...)
 }
 
-func (chatModel model) diffLines(width, height int) []string {
+func (chatModel model) diffLines(width int) []string {
 	diff, fileIndex, known := chatModel.selectedFile()
 	if !known {
 		return nil
@@ -618,13 +627,10 @@ func (chatModel model) diffLines(width, height int) []string {
 		if text == "" {
 			text = row.Plain
 		}
-		lines = append(lines, gutter+marker+fitLine(text, max(width-2, 1)))
-	}
-	if state.review.composing {
-		for len(lines) < height-commentEditorHeight {
-			lines = append(lines, "")
+		lines = append(lines, gutter+marker+fitLine(text, max(width-diffGutterWidth, 1)))
+		if state.review.composing && index == to {
+			lines = append(lines, chatModel.commentEditorLines(width)...)
 		}
-		lines = append(lines, chatModel.commentEditorLines(width)...)
 	}
 	return lines
 }

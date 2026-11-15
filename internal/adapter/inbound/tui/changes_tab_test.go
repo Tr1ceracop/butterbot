@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -397,4 +398,54 @@ func TestLineSpan(t *testing.T) {
 			t.Errorf("rows %d-%d: %d-%d %v, want %d-%d %v", test.from, test.to, first, last, found, test.wantFirst, test.want, test.found)
 		}
 	}
+}
+
+func TestCommentEditorOpensFramedBelowTheSelection(t *testing.T) {
+	chatModel := pressAndRun(t, resized(newTestModel(changesChat()), 160, 40), ctrlD, enterKey, letter('v'), letter('j'), letter('c'))
+	chatModel = typeText(t, chatModel, "why two lines?")
+	lines := strings.Split(plainView(chatModel), "\n")
+	selectionEnd := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "+new") })
+	if selectionEnd < 0 {
+		t.Fatalf("selection not on screen:\n%s", plainView(chatModel))
+	}
+	boxBottom := selectionEnd + commentEditorHeight
+	wants := map[int]string{
+		selectionEnd + 1: "comment on api/x.go:2",
+		selectionEnd + 2: "╭",
+		selectionEnd + 3: "│ why two lines?",
+		boxBottom:        "╰",
+		boxBottom + 1:    "+more",
+	}
+	for row, want := range wants {
+		if row >= len(lines) || !strings.Contains(lines[row], want) {
+			t.Errorf("row %d lacks %q:\n%s", row, want, strings.Join(lines, "\n"))
+		}
+	}
+	assertFits(t, chatModel, 160)
+}
+
+func TestCommentEditorStaysInViewWhileScrolling(t *testing.T) {
+	var addedLines []domain.DiffLine
+	for number := 1; number <= 50; number++ {
+		addedLines = append(addedLines, addedLine(number, fmt.Sprintf("line %d", number)))
+	}
+	long := domain.FileDiff{Repo: "api", NewPath: "long.go", Status: domain.FileAdded, Hunks: []domain.Hunk{{NewStart: 1, NewLines: 50, Lines: addedLines}}}
+	chat := &fakeChat{turns: []domain.Turn{turn1}, diffs: map[int][]domain.RenderedDiff{1: {renderedOf("a1", long)}}}
+	chatModel := withMouse(t, resized(newTestModel(chat), 160, 30))
+	chatModel = pressAndRun(t, chatModel, ctrlD, enterKey, letter('G'), letter('v'), letter('k'), letter('k'), letter('c'))
+	cursor := chatModel.diffPane.cursor
+	column, row := cellOf(t, chatModel, "+line 48", 0)
+	for range 20 {
+		chatModel = wheelAt(t, chatModel, column, row, tea.MouseWheelUp)
+	}
+	if chatModel.diffPane.cursor != cursor {
+		t.Errorf("wheel moved the cursor under the editor: %d, was %d", chatModel.diffPane.cursor, cursor)
+	}
+	assertContains(t, plainView(chatModel), "+line 50", "comment on api/long.go:48-50", "╰")
+
+	chatModel = pressAndRun(t, chatModel, escKey, escKey, letter('g'), letter('v'), letter('j'), letter('j'), letter('c'))
+	for range 20 {
+		chatModel = wheelAt(t, chatModel, column, row, tea.MouseWheelDown)
+	}
+	assertContains(t, plainView(chatModel), "@@ -0,0 +1,50 @@", "comment on api/long.go:1-2", "╰")
 }
