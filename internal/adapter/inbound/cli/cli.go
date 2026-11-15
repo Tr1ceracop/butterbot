@@ -140,14 +140,28 @@ func runChat(cmd *cobra.Command, newChat ChatFactory, settings Settings, options
 	if text := strings.TrimSpace(warnings.String()); text != "" {
 		notices = strings.Split(text, "\n")
 	}
+	theme, err := loadTheme()
+	if err != nil {
+		notices = append(notices, err.Error())
+	}
 	return tui.Run(cmd.Context(), session, tui.Options{
 		Name:    filepath.Base(workspace.Root),
 		Branch:  branch,
 		RootDir: workspace.Root,
 		Notices: notices,
+		Theme:   theme,
 		Input:   input,
 		Output:  output,
 	})
+}
+
+// loadTheme reads $XDG_CONFIG_HOME/butterbot/theme.json, if there is one.
+func loadTheme() (tui.Theme, error) {
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		return tui.Theme{}, nil
+	}
+	return tui.LoadTheme(filepath.Join(configDir, "butterbot", "theme.json"))
 }
 
 var isTerminal = isTTY

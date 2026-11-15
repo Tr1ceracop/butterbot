@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"image/color"
 	"slices"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/x/ansi"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
@@ -39,11 +41,7 @@ const (
 )
 
 var (
-	statusStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	statusBusyStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
 	headerStyle       = lipgloss.NewStyle().Bold(true)
-	promptStyle       = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3")).Padding(0, 1)
-	inputBoxStyle     = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
 	chatMarginStyle   = lipgloss.NewStyle().Padding(0, chatMargin)
 	headerMarginStyle = lipgloss.NewStyle().Padding(0, headerMargin)
 )
@@ -62,6 +60,8 @@ type model struct {
 	// streaming is a string, not a strings.Builder: the model is copied by value.
 	streaming string
 	thinking  bool
+	// agentSpoke ends the splash: the agent's first output arrived.
+	agentSpoke bool
 
 	viewport viewport.Model
 	// itemStarts maps the viewport's content lines to transcript items, see
@@ -95,6 +95,13 @@ type model struct {
 	killOnQuit     bool
 	// notice briefly confirms an action in the status bar, e.g. a copy.
 	notice string
+	// background is the terminal's, nil until it answers the query.
+	// It's painted only on a true colour terminal: anything else rounds it
+	// to a palette colour that is far off.
+	// themedBackground keeps a theme's background over the terminal's.
+	background       color.Color
+	themedBackground bool
+	trueColor        bool
 
 	pane pane
 	// changes and markdown cache renderings of calls' details by call id;
@@ -142,22 +149,24 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 	input.Focus()
 
 	chatModel := model{
-		ctx:          ctx,
-		chat:         chat,
-		name:         options.Name,
-		branch:       options.Branch,
-		mouse:        true,
-		spinner:      spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(toolStyle)),
-		transcript:   transcript{rootDir: options.RootDir},
-		viewport:     viewport.New(),
-		input:        input,
-		changes:      map[string]*renderedChange{},
-		markdown:     map[string]string{},
-		calls:        newCallLog(),
-		liveInterval: liveRefreshInterval,
-		diffs:        map[diffKey]*loadedDiff{},
-		commented:    map[lineMark]bool{},
-		commentInput: newCommentInput(),
+		ctx:              ctx,
+		chat:             chat,
+		name:             options.Name,
+		branch:           options.Branch,
+		mouse:            true,
+		spinner:          spinner.New(spinner.WithSpinner(spinner.MiniDot), spinner.WithStyle(toolStyle)),
+		transcript:       transcript{rootDir: options.RootDir},
+		viewport:         viewport.New(),
+		input:            input,
+		changes:          map[string]*renderedChange{},
+		markdown:         map[string]string{},
+		calls:            newCallLog(),
+		liveInterval:     liveRefreshInterval,
+		diffs:            map[diffKey]*loadedDiff{},
+		commented:        map[lineMark]bool{},
+		commentInput:     newCommentInput(),
+		background:       options.Theme.backgroundColor(),
+		themedBackground: options.Theme.backgroundColor() != nil,
 	}
 	for _, notice := range options.Notices {
 		if notice = strings.TrimSpace(notice); notice != "" {
@@ -167,6 +176,7 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 	for _, entry := range chat.History() {
 		chatModel.transcript.add(entry)
 		chatModel.calls.add(entry)
+		chatModel.agentSpoke = chatModel.agentSpoke || isAgentOutput(entry)
 		if comments, isReview := entry.(domain.UserComments); isReview {
 			chatModel.markComments(comments.Comments)
 		}
@@ -180,7 +190,7 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 }
 
 func (chatModel model) Init() tea.Cmd {
-	return textarea.Blink
+	return tea.Batch(textarea.Blink, tea.RequestBackgroundColor)
 }
 
 func (chatModel model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -192,6 +202,14 @@ func (chatModel model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
+	case tea.BackgroundColorMsg:
+		if !chatModel.themedBackground {
+			chatModel.background = msg.Color
+		}
+		return chatModel, nil
+	case tea.ColorProfileMsg:
+		chatModel.trueColor = msg.Profile == colorprofile.TrueColor
+		return chatModel, nil
 	case changeRenderedMsg:
 		chatModel.changes[msg.callID] = &renderedChange{diff: msg.diff, err: msg.err}
 		chatModel.layout(false)
@@ -419,6 +437,7 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 	switch update := update.(type) {
 	case domain.EntryAdded:
 		chatModel.calls.add(update.Entry)
+		chatModel.agentSpoke = chatModel.agentSpoke || isAgentOutput(update.Entry)
 		switch entry := update.Entry.(type) {
 		case domain.AgentReply:
 			if entry.ParentToolUseID == "" {
@@ -438,9 +457,11 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 		}
 		chatModel.transcript.add(update.Entry)
 	case domain.ReplyStreamed:
+		chatModel.agentSpoke = true
 		chatModel.thinking = false
 		chatModel.streaming += update.Text
 	case domain.ThinkingStreamed:
+		chatModel.agentSpoke = true
 		chatModel.thinking = true
 	case domain.SessionBound:
 		chatModel.sessionID, chatModel.agentModel = update.SessionID, update.Model
@@ -506,7 +527,13 @@ func (chatModel *model) layout(resized bool) {
 		content += "\n\n" + renderPending(chatModel.pending, chatWidth)
 	}
 	if missing := chatModel.viewport.Height() - lipgloss.Height(content); missing > 0 {
-		content = strings.Repeat("\n", missing) + content
+		padding := strings.Repeat("\n", missing)
+		if chatModel.showsSplash() {
+			if mascot := splash(chatWidth, missing); mascot != "" {
+				padding = mascot
+			}
+		}
+		content = padding + content
 		for index := range itemStarts {
 			itemStarts[index] += missing
 		}
@@ -544,7 +571,11 @@ func (chatModel model) View() tea.View {
 		parts = append(parts, chatModel.commandLineView())
 	}
 	parts = append(parts, chatModel.bodyView(), chatModel.statusView())
-	view := tea.NewView(strings.Join(parts, "\n"))
+	content := strings.Join(parts, "\n")
+	if chatModel.background != nil && chatModel.trueColor {
+		content = paintBackground(content, chatModel.background, chatModel.width, chatModel.height)
+	}
+	view := tea.NewView(content)
 	view.AltScreen = true
 	view.WindowTitle = "butterbot " + chatModel.name
 	if chatModel.mouse {
@@ -589,7 +620,11 @@ func (chatModel model) chatView() string {
 	if prompt := chatModel.permissionView(); prompt != "" {
 		parts = append(parts, prompt)
 	}
-	parts = append(parts, "", inputBoxStyle.Width(chatModel.chatContentWidth()).Render(chatModel.inputView()))
+	inputBox := inputBoxStyle
+	if chatModel.inserting && !chatModel.paneHasKeys() {
+		inputBox = focusedInputBoxStyle
+	}
+	parts = append(parts, "", inputBox.Width(chatModel.chatContentWidth()).Render(chatModel.inputView()))
 	return chatMarginStyle.Render(strings.Join(parts, "\n"))
 }
 
@@ -632,12 +667,14 @@ func (chatModel model) headerView() string {
 	state := chatModel.state()
 	rightText := statusStyle.Render(turn) + toolStyle.Render(spinnerFrame) + statusStyle.Render(state)
 	rightWidth := lipgloss.Width(turn + spinnerFrame + state)
-	frameWidth := max(chatModel.width-2*headerMargin, inputFrameWidth+1)
+	frameWidth := max(chatModel.width-2*headerMargin-headerIconWidth-1, inputFrameWidth+1)
 	room := frameWidth - inputFrameWidth
 	left = truncate(left, max(room-rightWidth-1, 10))
 	gap := max(room-lipgloss.Width(left)-rightWidth, 1)
 	line := headerStyle.Render(left) + strings.Repeat(" ", gap) + rightText
-	return headerMarginStyle.Render(inputBoxStyle.Width(frameWidth).Render(line))
+	frame := inputBoxStyle.Width(frameWidth).Render(line)
+	header := headerMarginStyle.Render(lipgloss.JoinHorizontal(lipgloss.Top, headerIcon, " ", frame))
+	return strings.Repeat(" ", lipgloss.Width(header)) + "\n" + header
 }
 
 // chatFrameWidth is a frame's width across the window, inside the margins.

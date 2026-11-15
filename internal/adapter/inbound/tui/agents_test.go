@@ -43,11 +43,12 @@ func header(chatModel model) string {
 }
 
 func headerText(view string) string {
-	lines := strings.SplitN(view, "\n", 3)
-	if len(lines) < 2 {
+	lines := strings.SplitN(view, "\n", 4)
+	if len(lines) < 3 {
 		return ""
 	}
-	return strings.TrimSpace(strings.Trim(strings.TrimSpace(lines[1]), "│"))
+	_, framed, _ := strings.Cut(lines[2], "│")
+	return strings.TrimSpace(strings.Trim(strings.TrimSpace(framed), "│"))
 }
 
 func TestAgentHandlesAreUniqueWords(t *testing.T) {

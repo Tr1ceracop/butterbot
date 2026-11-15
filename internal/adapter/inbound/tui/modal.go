@@ -9,15 +9,6 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-var (
-	normalModeStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("4"))
-	insertModeStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("2"))
-	commandModeStyle = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("0")).Background(lipgloss.Color("3"))
-	ghostStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	colonStyle       = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("3"))
-	commandBoxStyle  = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("3")).Padding(0, 1)
-)
-
 // commandLine is what follows the ":" while a command is typed. typed is
 // the user's own text, which tab completion cycles from; choice is the
 // completion shown, -1 for the typed text.

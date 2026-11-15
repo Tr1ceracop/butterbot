@@ -11,25 +11,6 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 )
 
-// Basic ANSI colours, so the TUI follows the terminal's theme.
-var (
-	dimStyle        = lipgloss.NewStyle().Foreground(lipgloss.Color("8"))
-	toolStyle       = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
-	errorStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-	warningStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
-	addedStyle      = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
-	removedStyle    = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-	modifiedStyle   = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
-	cardStyle       = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("8")).Padding(0, 1)
-	cardTitleStyle  = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("5"))
-	sentPromptStyle = lipgloss.NewStyle().
-			Background(lipgloss.Color("8")).
-			Border(lipgloss.ThickBorder(), false, false, false, true).
-			BorderForeground(lipgloss.Color("4")).
-			BorderBackground(lipgloss.Color("8")).
-			Padding(0, 1)
-)
-
 type itemKind int
 
 const (

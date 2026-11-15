@@ -23,3 +23,11 @@ func TestWithoutExitErrorsKeepsOtherErrors(t *testing.T) {
 		t.Errorf("got %v", err)
 	}
 }
+
+func TestAnnouncesTrueColor(t *testing.T) {
+	for colorTerm, want := range map[string]bool{"truecolor": true, "24BIT": true, "": false, "256color": false} {
+		if got := announcesTrueColor(colorTerm); got != want {
+			t.Errorf("announcesTrueColor(%q) = %v, want %v", colorTerm, got, want)
+		}
+	}
+}

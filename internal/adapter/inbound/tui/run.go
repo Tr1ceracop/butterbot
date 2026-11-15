@@ -5,8 +5,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
@@ -19,18 +22,23 @@ type Options struct {
 	RootDir string
 	// Notices open the transcript, e.g. warnings from opening the workspace.
 	Notices []string
+	Theme   Theme
 	Input   io.Reader
 	Output  io.Writer
 }
 
 // Run shows the chat until the user quits, then closes it.
 func Run(ctx context.Context, chat port.ChatSession, options Options) error {
-	program := tea.NewProgram(
-		newModel(ctx, chat, options),
+	applyTheme(options.Theme)
+	programOptions := []tea.ProgramOption{
 		tea.WithContext(ctx),
 		tea.WithInput(options.Input),
 		tea.WithOutput(options.Output),
-	)
+	}
+	if announcesTrueColor(os.Getenv("COLORTERM")) {
+		programOptions = append(programOptions, tea.WithColorProfile(colorprofile.TrueColor))
+	}
+	program := tea.NewProgram(newModel(ctx, chat, options), programOptions...)
 	go func() {
 		for update := range chat.Updates() {
 			program.Send(updateMsg{update: update})
@@ -48,6 +56,17 @@ func Run(ctx context.Context, chat port.ChatSession, options Options) error {
 	// The user quit: an agent exiting non-zero on the closed input, e.g.
 	// after an interrupted turn, is no error; a crash showed in the chat.
 	return errors.Join(runErr, withoutExitErrors(closeChat()))
+}
+
+// announcesTrueColor tells whether $COLORTERM promises 24-bit colour. The
+// detection ignores it under tmux unless tmux itself claims RGB, and then
+// rounds colours to the 256 palette far worse than tmux does when it has to.
+func announcesTrueColor(colorTerm string) bool {
+	switch strings.ToLower(colorTerm) {
+	case "truecolor", "24bit":
+		return true
+	}
+	return false
 }
 
 // withoutExitErrors drops agent exits from a possibly joined error and keeps

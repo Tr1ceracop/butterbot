@@ -12,11 +12,7 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 )
 
-var (
-	doneStyle     = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
-	selectedStyle = lipgloss.NewStyle().Reverse(true)
-	subagentStyle = lipgloss.NewStyle().Foreground(lipgloss.Color("5"))
-)
+var selectedStyle = lipgloss.NewStyle().Reverse(true)
 
 // toolRow is a line of the Tools tab's list: a turn header when call is
 // nil, else a call, indented by depth when a subagent made it.
