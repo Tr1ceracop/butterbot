@@ -24,6 +24,12 @@ type AgentSession interface {
 	// Interrupt stops the current turn; the session stays usable.
 	Interrupt(ctx context.Context) error
 	AnswerPermission(ctx context.Context, requestID string, decision domain.PermissionDecision) error
+	// Models lists the models SetModel takes; needs the ModelChoice
+	// capability.
+	Models(ctx context.Context) ([]domain.AgentModel, error)
+	// SetModel switches the model for the turns that follow and returns the
+	// model the agent resolved it to.
+	SetModel(ctx context.Context, model string) (string, error)
 	// Close ends the agent's input and waits for it to exit, which may take
 	// until work it runs is done.
 	Close() error

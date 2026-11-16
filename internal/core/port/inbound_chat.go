@@ -80,6 +80,13 @@ type ChatSession interface {
 	// Interrupt stops the current turn and drops queued messages; an agent
 	// without the Interrupt capability only loses the queue.
 	Interrupt(ctx context.Context) error
+	// Models lists the agent's models; empty without the ModelChoice
+	// capability. It waits on the agent: keep it off the UI loop.
+	Models(ctx context.Context) ([]domain.AgentModel, error)
+	// SetModel switches the agent's model, named as domain.FindModel takes
+	// it or as the agent knows it, and publishes domain.ModelChanged. It
+	// waits on the agent: keep it off the UI loop.
+	SetModel(ctx context.Context, model string) (domain.AgentModel, error)
 	// Turns lists the session's recorded turns, history included.
 	Turns() []domain.Turn
 	// RunningTurn is the index of the turn under way, 0 when none is.

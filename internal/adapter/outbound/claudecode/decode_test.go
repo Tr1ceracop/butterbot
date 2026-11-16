@@ -382,6 +382,15 @@ func TestDecodeReplayedMessageIsOnlyTaken(t *testing.T) {
 	}
 }
 
+func TestDecodeReplayedLocalCommandOutputIsNoMessage(t *testing.T) {
+	var decoder decoder
+	line := `{"type":"user","message":{"role":"user","content":"<local-command-stdout>Set model to ` + "`sonnet (claude-sonnet-5-5)`" + `</local-command-stdout>"},"parent_tool_use_id":null,"isReplay":true}`
+	events, reply, err := decoder.decode([]byte(line))
+	if err != nil || len(events) != 0 || reply != nil {
+		t.Errorf("events %+v, reply %v, err %v", events, reply, err)
+	}
+}
+
 func TestDecodeSessionStartsBeforeFirstTurn(t *testing.T) {
 	events, _ := decodeFixture(t, "background.jsonl")
 	if _, isSession := events[0].(domain.SessionStarted); !isSession {

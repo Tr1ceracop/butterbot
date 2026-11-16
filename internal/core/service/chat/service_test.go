@@ -53,6 +53,9 @@ type fakeAgent struct {
 	exitsOnlyWhenKilled bool
 	killed              chan struct{}
 	killOnce            sync.Once
+	models              []domain.AgentModel
+	modelsSet           []string
+	setModelErr         error
 }
 
 func newFakeAgent() *fakeAgent {
@@ -82,6 +85,18 @@ func (agent *fakeAgent) AnswerPermission(_ context.Context, requestID string, de
 	defer agent.mutex.Unlock()
 	agent.answers[requestID] = decision
 	return nil
+}
+func (agent *fakeAgent) Models(context.Context) ([]domain.AgentModel, error) {
+	return agent.models, nil
+}
+func (agent *fakeAgent) SetModel(_ context.Context, model string) (string, error) {
+	agent.mutex.Lock()
+	defer agent.mutex.Unlock()
+	if agent.setModelErr != nil {
+		return "", agent.setModelErr
+	}
+	agent.modelsSet = append(agent.modelsSet, model)
+	return "resolved-" + model, nil
 }
 func (agent *fakeAgent) Close() error {
 	if agent.exitsOnlyWhenKilled {

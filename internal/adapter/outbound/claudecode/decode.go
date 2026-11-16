@@ -33,6 +33,7 @@ type envelope struct {
 	DurationMS           int64                 `json:"duration_ms"`
 	RequestID            string                `json:"request_id"`
 	Request              *controlRequest       `json:"request"`
+	Response             *controlAnswer        `json:"response"`
 	// ToolUseResult is an object or, for errors, a string.
 	ToolUseResult  json.RawMessage  `json:"tool_use_result"`
 	ToolResultMeta []toolResultMeta `json:"tool_result_meta"`
@@ -164,6 +165,14 @@ type modelUsage struct {
 	ContextWindow int     `json:"contextWindow"`
 }
 
+// controlAnswer is claude's answer to a control request of the session's.
+type controlAnswer struct {
+	Subtype   string          `json:"subtype"`
+	RequestID string          `json:"request_id"`
+	Error     string          `json:"error"`
+	Response  json.RawMessage `json:"response"`
+}
+
 type controlRequest struct {
 	Subtype     string         `json:"subtype"`
 	ToolName    string         `json:"tool_name"`
@@ -194,6 +203,8 @@ type decoder struct {
 	rateLimits        []domain.RateLimit
 	// ownWorktree holds the subagent calls that asked for a worktree.
 	ownWorktree map[string]bool
+	// answered gets the answers to the session's control requests.
+	answered func(controlAnswer)
 }
 
 // agentContext is an agent's latest reported context, by its parent tool
@@ -256,6 +267,9 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 		return decoder.rateLimitsReported(parsed.RateLimitInfo), nil, nil
 	case "user":
 		if parsed.IsReplay && parsed.ParentToolUseID == nil {
+			if localCommandOutput(parsed.Message) {
+				return nil, nil, nil
+			}
 			return []domain.AgentEvent{domain.MessageTaken{}}, nil, nil
 		}
 		blocks, err := contentBlocks(parsed.Message)
@@ -305,6 +319,10 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 			subtype = parsed.Request.Subtype
 		}
 		return nil, controlError(parsed.RequestID, "unsupported control request "+subtype), nil
+	case "control_response":
+		if parsed.Response != nil && decoder.answered != nil {
+			decoder.answered(*parsed.Response)
+		}
 	}
 	return nil, nil, nil
 }
@@ -739,6 +757,12 @@ func patchHunks(patch []patchHunk) []domain.Hunk {
 
 // contentBlocks reads a message's content; plain text content holds no
 // blocks the decoder cares about.
+// localCommandOutput tells a replayed message that claude wrote itself,
+// e.g. "Set model to …" after a set_model request, from one that was sent.
+func localCommandOutput(message *message) bool {
+	return message != nil && strings.HasPrefix(strings.TrimSpace(resultText(message.Content)), "<local-command-")
+}
+
 func contentBlocks(message *message) ([]contentBlock, error) {
 	if message == nil || len(message.Content) == 0 || message.Content[0] != '[' {
 		return nil, nil

@@ -41,6 +41,9 @@ type fakeChat struct {
 	callRequests []port.DiffScope
 	hostViews    []string
 	reviews      [][]domain.ReviewComment
+	models       []domain.AgentModel
+	modelsLoads  int
+	modelsSet    []string
 }
 
 func (chat *fakeChat) RenderChange(_ context.Context, change domain.FileChange) (domain.RenderedDiff, error) {
@@ -49,7 +52,21 @@ func (chat *fakeChat) RenderChange(_ context.Context, change domain.FileChange) 
 }
 
 func (chat *fakeChat) Capabilities() domain.AgentCapabilities {
-	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: !chat.cannotInterrupt}
+	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: !chat.cannotInterrupt, ModelChoice: true}
+}
+
+func (chat *fakeChat) Models(context.Context) ([]domain.AgentModel, error) {
+	chat.modelsLoads++
+	return chat.models, nil
+}
+
+func (chat *fakeChat) SetModel(_ context.Context, name string) (domain.AgentModel, error) {
+	chosen, found := domain.FindModel(chat.models, name)
+	if !found {
+		return domain.AgentModel{}, fmt.Errorf("Model '%s' not found", name)
+	}
+	chat.modelsSet = append(chat.modelsSet, chosen.ID)
+	return chosen, nil
 }
 
 func (chat *fakeChat) History() []domain.ChatEntry { return chat.history }

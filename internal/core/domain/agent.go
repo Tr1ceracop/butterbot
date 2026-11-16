@@ -214,4 +214,7 @@ type AgentCapabilities struct {
 	// MidTurnMessages takes messages sent during a turn into that turn; an
 	// agent without it gets each message only once the turn ended.
 	MidTurnMessages bool
+	// ModelChoice lists the agent's models and switches between them
+	// while it runs.
+	ModelChoice bool
 }

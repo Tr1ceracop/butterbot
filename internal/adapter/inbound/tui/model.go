@@ -134,7 +134,8 @@ type model struct {
 	contexts   map[string]domain.ContextUsage
 	rateLimits []domain.RateLimit
 	// usageOpen shows :usage instead of the chat.
-	usageOpen bool
+	usageOpen   bool
+	modelChoice modelChoice
 
 	// The editor in focus, the input or the comment editor, is in normal
 	// mode unless inserting. scrolling is normal mode's k gone past the
@@ -250,6 +251,14 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		chatModel.width, chatModel.height = msg.Width, msg.Height
 		chatModel.layout(true)
 		return chatModel, nil
+	case modelsLoadedMsg:
+		chatModel.modelsLoaded(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case modelSetMsg:
+		chatModel.modelSet(msg)
+		chatModel.layout(false)
+		return chatModel, nil
 	case updateMsg:
 		chatModel.apply(msg.update)
 		return chatModel, chatModel.startSpinner()
@@ -356,9 +365,9 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return chatModel, cmd
 	}
 	if keystroke == ":" {
-		chatModel.openCommandLine()
+		cmd := chatModel.openCommandLine()
 		chatModel.layout(false)
-		return chatModel, nil
+		return chatModel, cmd
 	}
 	if chatModel.agentsView.open {
 		chatModel.handleAgentsListKey(keystroke)
@@ -369,6 +378,11 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		chatModel.handleUsageKey(keystroke)
 		chatModel.layout(false)
 		return chatModel, nil
+	}
+	if chatModel.modelChoice.open {
+		cmd := chatModel.handleModelsKey(keystroke)
+		chatModel.layout(false)
+		return chatModel, cmd
 	}
 	if chatModel.paneHasKeys() {
 		return chatModel.handlePaneKey(msg)
@@ -501,6 +515,8 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 		chatModel.thinking = true
 	case domain.SessionBound:
 		chatModel.sessionID, chatModel.agentModel = update.SessionID, update.Model
+	case domain.ModelChanged:
+		chatModel.modelChanged(update.Model)
 	case domain.TurnStarted:
 		chatModel.busy, chatModel.turn = true, update.Index
 		chatModel.awaitingTurn = false
@@ -656,6 +672,9 @@ func (chatModel model) bodyView() string {
 		if chatModel.usageOpen {
 			chatLines = chatModel.usageLines(chatModel.chatWidth(), height)
 		}
+		if chatModel.modelChoice.open {
+			chatLines = chatModel.modelsLines(chatModel.chatWidth(), height)
+		}
 		paneLines := chatModel.paneView(chatModel.paneWidth(), height)
 		separator := dimStyle.Render("│")
 		for index := range chatLines {
@@ -668,6 +687,8 @@ func (chatModel model) bodyView() string {
 		return strings.Join(chatModel.agentsListLines(width, height), "\n")
 	case chatModel.usageOpen:
 		return strings.Join(chatModel.usageLines(width, height), "\n")
+	case chatModel.modelChoice.open:
+		return strings.Join(chatModel.modelsLines(width, height), "\n")
 	}
 	return chatModel.chatView()
 }
@@ -788,6 +809,8 @@ func (chatModel model) statusView() string {
 		}
 	case chatModel.usageOpen:
 		keys = []string{"esc back"}
+	case chatModel.modelChoice.open:
+		keys = []string{"j/k select", "enter use", "esc back"}
 	case chatModel.paneHasKeys():
 		keys = chatModel.paneKeys()
 	case chatModel.stopped:

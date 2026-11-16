@@ -114,6 +114,7 @@ type killCommand struct{}
 type closeGraceOverCommand struct{}
 type takeGraceOverCommand struct{ takeWait int }
 type answeredCommand struct{ entry domain.PermissionAnswered }
+type modelChangedCommand struct{ model domain.AgentModel }
 
 var _ port.ChatSession = (*session)(nil)
 
@@ -226,6 +227,42 @@ func (session *session) Interrupt(ctx context.Context) error {
 	return session.agent.Interrupt(ctx)
 }
 
+func (session *session) Models(ctx context.Context) ([]domain.AgentModel, error) {
+	if !session.capabilities.ModelChoice {
+		return nil, nil
+	}
+	return session.agent.Models(ctx)
+}
+
+// SetModel passes a name it finds no model for on as it is: the agent may
+// know models it does not list.
+func (session *session) SetModel(ctx context.Context, name string) (domain.AgentModel, error) {
+	if !session.capabilities.ModelChoice {
+		return domain.AgentModel{}, errors.New("the agent cannot switch models")
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return domain.AgentModel{}, errors.New("no model named")
+	}
+	models, err := session.agent.Models(ctx)
+	if err != nil {
+		return domain.AgentModel{}, err
+	}
+	chosen, found := domain.FindModel(models, name)
+	if !found {
+		chosen = domain.AgentModel{ID: name, Name: name}
+	}
+	resolved, err := session.agent.SetModel(ctx, chosen.ID)
+	if err != nil {
+		return domain.AgentModel{}, err
+	}
+	if resolved != "" {
+		chosen.Resolved = resolved
+	}
+	session.post(modelChangedCommand{model: chosen})
+	return chosen, nil
+}
+
 // Close lets an interrupted turn finish recording its snapshot, drains the
 // updates nobody reads any more and releases the session.
 func (session *session) Close() error {
@@ -329,6 +366,8 @@ func (session *session) handleInbox(ctx context.Context) bool {
 			session.queue = append(session.queue, command.message)
 		case answeredCommand:
 			session.log(command.entry)
+		case modelChangedCommand:
+			session.publish(domain.ModelChanged{Model: command.model})
 		case closeCommand:
 			session.closing = true
 			session.queue = nil

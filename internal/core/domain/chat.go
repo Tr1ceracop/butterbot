@@ -289,6 +289,11 @@ type PendingMessage struct {
 	Sent     bool
 }
 
+// ModelChanged reports the model the agent switched to.
+type ModelChanged struct {
+	Model AgentModel
+}
+
 // AgentStopped is the last update; Err is nil for a clean exit.
 type AgentStopped struct {
 	Err error
@@ -298,6 +303,7 @@ func (EntryAdded) chatUpdate()       {}
 func (ReplyStreamed) chatUpdate()    {}
 func (ThinkingStreamed) chatUpdate() {}
 func (SessionBound) chatUpdate()     {}
+func (ModelChanged) chatUpdate()     {}
 func (TurnStarted) chatUpdate()      {}
 func (TasksChanged) chatUpdate()     {}
 func (PermissionAsked) chatUpdate()  {}

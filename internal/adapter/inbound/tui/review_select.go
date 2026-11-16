@@ -204,8 +204,7 @@ func (chatModel *model) handleCommentKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	case ":":
-		chatModel.openCommandLine()
-		return nil
+		return chatModel.openCommandLine()
 	}
 	if _, insert := editNormal(&chatModel.commentInput, &chatModel.pendingKey, keystroke); insert {
 		chatModel.inserting = true

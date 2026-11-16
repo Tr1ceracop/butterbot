@@ -50,6 +50,10 @@ func (agent *scriptedAgent) AnswerPermission(context.Context, string, domain.Per
 	return nil
 }
 
+func (agent *scriptedAgent) Models(context.Context) ([]domain.AgentModel, error) { return nil, nil }
+
+func (agent *scriptedAgent) SetModel(context.Context, string) (string, error) { return "", nil }
+
 func (agent *scriptedAgent) Close() error {
 	agent.closeOnce.Do(func() { close(agent.events) })
 	return nil

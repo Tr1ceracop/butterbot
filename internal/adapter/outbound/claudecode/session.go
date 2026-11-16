@@ -2,11 +2,13 @@ package claudecode
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -21,6 +23,8 @@ type session struct {
 	events        chan domain.AgentEvent
 	done          chan struct{}
 	exitErr       error
+	// outputEnded closes when claude's stdout ends, so no answer comes any more.
+	outputEnded chan struct{}
 
 	writeMutex sync.Mutex
 	closeOnce  sync.Once
@@ -31,6 +35,15 @@ type session struct {
 	pendingInputs map[string]map[string]any
 
 	requestCounter atomic.Int64
+
+	waitingMutex sync.Mutex
+	// waiting holds a channel for each control request awaiting its answer.
+	waiting map[string]chan controlAnswer
+
+	// modelsMutex keeps a second caller from initializing again while the
+	// first waits; models is nil until claude listed them.
+	modelsMutex sync.Mutex
+	models      []domain.AgentModel
 }
 
 func startSession(process port.Process, workspaceRoot string) *session {
@@ -39,7 +52,9 @@ func startSession(process port.Process, workspaceRoot string) *session {
 		process:       process,
 		events:        make(chan domain.AgentEvent),
 		done:          make(chan struct{}),
+		outputEnded:   make(chan struct{}),
 		pendingInputs: map[string]map[string]any{},
+		waiting:       map[string]chan controlAnswer{},
 	}
 	go session.run()
 	return session
@@ -64,6 +79,7 @@ func (session *session) run() {
 		_, _ = io.Copy(io.Discard, session.process.Stderr())
 	}()
 	session.readStdout()
+	close(session.outputEnded)
 	<-stderrDone
 	session.exitErr = session.process.Wait()
 	session.events <- domain.AgentExited{Err: session.exitErr}
@@ -73,7 +89,7 @@ func (session *session) run() {
 // any fixed scanner buffer.
 func (session *session) readStdout() {
 	reader := bufio.NewReader(session.process.Stdout())
-	decoder := decoder{workspaceRoot: session.workspaceRoot}
+	decoder := decoder{workspaceRoot: session.workspaceRoot, answered: session.answered}
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 1 {
@@ -128,9 +144,105 @@ func (session *session) Interrupt(ctx context.Context) error {
 	}
 	return session.write(map[string]any{
 		"type":       "control_request",
-		"request_id": "butterbot-" + strconv.FormatInt(session.requestCounter.Add(1), 10),
+		"request_id": session.nextRequestID(),
 		"request":    map[string]any{"subtype": "interrupt"},
 	})
+}
+
+func (session *session) nextRequestID() string {
+	return "butterbot-" + strconv.FormatInt(session.requestCounter.Add(1), 10)
+}
+
+// Models asks claude once, by the initialize request its SDKs send at the
+// start; claude answers it at any time.
+func (session *session) Models(ctx context.Context) ([]domain.AgentModel, error) {
+	session.modelsMutex.Lock()
+	defer session.modelsMutex.Unlock()
+	if session.models != nil {
+		return slices.Clone(session.models), nil
+	}
+	answer, err := session.request(ctx, map[string]any{"subtype": "initialize"})
+	if err != nil {
+		return nil, fmt.Errorf("listing the models: %w", err)
+	}
+	var initialized struct {
+		Models []struct {
+			Value         string `json:"value"`
+			ResolvedModel string `json:"resolvedModel"`
+			DisplayName   string `json:"displayName"`
+			Description   string `json:"description"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(answer, &initialized); err != nil {
+		return nil, fmt.Errorf("listing the models: %w", err)
+	}
+	models := make([]domain.AgentModel, 0, len(initialized.Models))
+	for _, listed := range initialized.Models {
+		models = append(models, domain.AgentModel{
+			ID:          listed.Value,
+			Resolved:    listed.ResolvedModel,
+			Name:        cmp.Or(listed.DisplayName, listed.Value),
+			Description: listed.Description,
+		})
+	}
+	session.models = models
+	return slices.Clone(models), nil
+}
+
+func (session *session) SetModel(ctx context.Context, model string) (string, error) {
+	answer, err := session.request(ctx, map[string]any{"subtype": "set_model", "model": model})
+	if err != nil {
+		return "", err
+	}
+	var changed struct {
+		Model string `json:"model"`
+	}
+	if len(answer) > 0 {
+		if err := json.Unmarshal(answer, &changed); err != nil {
+			return "", fmt.Errorf("setting the model: %w", err)
+		}
+	}
+	return changed.Model, nil
+}
+
+// request sends a control request and waits for claude's answer to it.
+func (session *session) request(ctx context.Context, request map[string]any) (json.RawMessage, error) {
+	requestID := session.nextRequestID()
+	answers := make(chan controlAnswer, 1)
+	session.waitingMutex.Lock()
+	session.waiting[requestID] = answers
+	session.waitingMutex.Unlock()
+	defer func() {
+		session.waitingMutex.Lock()
+		delete(session.waiting, requestID)
+		session.waitingMutex.Unlock()
+	}()
+	if err := session.write(map[string]any{"type": "control_request", "request_id": requestID, "request": request}); err != nil {
+		return nil, err
+	}
+	select {
+	case answer := <-answers:
+		if answer.Subtype != "success" {
+			return nil, errors.New(cmp.Or(answer.Error, "the agent refused the request"))
+		}
+		return answer.Response, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-session.outputEnded:
+		return nil, errors.New("the agent stopped")
+	}
+}
+
+func (session *session) answered(answer controlAnswer) {
+	session.waitingMutex.Lock()
+	answers, waiting := session.waiting[answer.RequestID]
+	session.waitingMutex.Unlock()
+	if waiting {
+		select {
+		case answers <- answer:
+		default:
+		}
+	}
 }
 
 func (session *session) AnswerPermission(ctx context.Context, requestID string, decision domain.PermissionDecision) error {
