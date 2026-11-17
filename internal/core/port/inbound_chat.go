@@ -109,6 +109,9 @@ type ChatSession interface {
 	// HostDiffView is the command for `git diff` through the host's pager;
 	// it needs target.Repo. sideBySide may fail with domain.ErrNoSideBySide.
 	HostDiffView(ctx context.Context, scope DiffScope, target DiffTarget, sideBySide bool) (domain.HostCommand, error)
+	// FilePath is where target's file is on disk now: in its repo, or in
+	// the subagent's worktree for a ScopeWorktree. It needs target.Path.
+	FilePath(scope DiffScope, target DiffTarget) (string, error)
 	// RenderChange colours an uncommitted edit, e.g. a permission preview.
 	RenderChange(ctx context.Context, change domain.FileChange) (domain.RenderedDiff, error)
 	// Close interrupts a running turn, stops the agent and releases the

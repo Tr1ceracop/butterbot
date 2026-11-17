@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +35,13 @@ func (chat *fakeChat) HostDiffView(_ context.Context, scope port.DiffScope, targ
 		return domain.HostCommand{}, fmt.Errorf("pager less: %w", domain.ErrNoSideBySide)
 	}
 	return domain.HostCommand{Argv: []string{"git", "diff"}, Dir: "/snapshots/api.git"}, nil
+}
+
+func (chat *fakeChat) FilePath(_ port.DiffScope, target port.DiffTarget) (string, error) {
+	if chat.workspaceRoot == "" {
+		return "", errors.New("no workspace")
+	}
+	return filepath.Join(chat.workspaceRoot, target.Repo, target.Path), nil
 }
 
 func (chat *fakeChat) SendReview(_ context.Context, comments []domain.ReviewComment, text string) error {
@@ -429,6 +438,92 @@ func TestHostView(t *testing.T) {
 	updated, _ := chatModel.Update(hostViewDoneMsg{err: errors.New("exit status 2")})
 	if notice := updated.(model).notice; notice != "host view: exit status 2" {
 		t.Errorf("notice %q", notice)
+	}
+}
+
+func TestEditOpensTheSelectedFileInTheEditor(t *testing.T) {
+	chat := changesChat()
+	chat.workspaceRoot = t.TempDir()
+	xPath := filepath.Join(chat.workspaceRoot, "api", "x.go")
+	if err := os.MkdirAll(filepath.Dir(xPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(xPath, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	editor := &fakeEditor{reply: "edited\n"}
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'))
+	chatModel.editor = editor.edit
+	chatModel, _ = press(t, chatModel, letter('e'))
+	if editor.path != xPath || editor.line != 0 || editor.opened != "old\n" {
+		t.Fatalf("editor opened %q at %d with %q", editor.path, editor.line, editor.opened)
+	}
+	loads := len(chat.diffRequests)
+	updated, cmd := chatModel.Update(editor.done(nil))
+	chatModel = runCmd(t, updated.(model), cmd)
+	if len(chat.diffRequests) != loads+1 {
+		t.Errorf("diff requests %v, want a reload after editing", chat.diffRequests)
+	}
+
+	chatModel = finishEditing(chatModel, editor, errors.New("exit status 1"))
+	if chatModel.notice != "editor: exit status 1" {
+		t.Errorf("notice %q", chatModel.notice)
+	}
+
+	editor.path = ""
+	chatModel, _ = press(t, chatModel, letter('j'), letter('e'))
+	if editor.path != "" || chatModel.notice != "y.go no longer exists" {
+		t.Errorf("editor opened %q for a missing file, notice %q", editor.path, chatModel.notice)
+	}
+}
+
+func TestEditWithTheLinesInFocusOpensTheCursorsLine(t *testing.T) {
+	chat := changesChat()
+	chat.workspaceRoot = t.TempDir()
+	xPath := filepath.Join(chat.workspaceRoot, "api", "x.go")
+	if err := os.MkdirAll(filepath.Dir(xPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(xPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	editor := &fakeEditor{}
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'), enterKey)
+	chatModel.editor = editor.edit
+	for _, test := range []struct {
+		key  tea.KeyPressMsg
+		want int
+	}{
+		{letter('g'), 1},
+		{letter('j'), 1},
+		{letter('j'), 2},
+		{letter('j'), 2},
+		{letter('j'), 3},
+		{letter('G'), 12},
+	} {
+		chatModel, _ = press(t, chatModel, test.key, letter('e'))
+		if editor.line != test.want {
+			t.Errorf("cursor %d: line %d, want %d", chatModel.diffPane.cursor, editor.line, test.want)
+		}
+	}
+}
+
+func TestNewLineAt(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		file domain.FileDiff
+		row  domain.DiffRow
+		want int
+	}{
+		{"file header", xGo, domain.DiffRow{Kind: domain.RowFileHeader, Hunk: -1, Line: -1}, 0},
+		{"hunk header", xGo, domain.DiffRow{Kind: domain.RowHunkHeader, Hunk: 1, Line: -1}, 11},
+		{"added line", xGo, domain.DiffRow{Kind: domain.RowLine, Hunk: 0, Line: 3}, 3},
+		{"removed line", xGo, domain.DiffRow{Kind: domain.RowLine, Hunk: 0, Line: 1}, 2},
+		{"removed at the hunk's end", zTs, domain.DiffRow{Kind: domain.RowLine, Hunk: 0, Line: 0}, 5},
+	} {
+		if got := newLineAt(test.file, test.row); got != test.want {
+			t.Errorf("%s: %d, want %d", test.name, got, test.want)
+		}
 	}
 }
 

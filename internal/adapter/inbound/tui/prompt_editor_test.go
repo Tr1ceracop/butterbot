@@ -16,14 +16,15 @@ var ctrlG = tea.KeyPressMsg{Code: 'g', Mod: tea.ModCtrl}
 // and writes its reply into the file.
 type fakeEditor struct {
 	path   string
+	line   int
 	opened string
 	reply  string
 	done   tea.ExecCallback
 }
 
-func (editor *fakeEditor) edit(path string, done tea.ExecCallback) tea.Cmd {
+func (editor *fakeEditor) edit(path string, line int, done tea.ExecCallback) tea.Cmd {
 	content, _ := os.ReadFile(path)
-	editor.path, editor.opened, editor.done = path, string(content), done
+	editor.path, editor.line, editor.opened, editor.done = path, line, string(content), done
 	_ = os.WriteFile(path, []byte(editor.reply), 0o600)
 	return func() tea.Msg { return done(nil) }
 }
@@ -44,7 +45,7 @@ func TestCtrlGEditsThePromptInTheEditor(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			editor := &fakeEditor{reply: "edited\nprompt\n"}
 			chatModel := typeText(t, newTestModel(&fakeChat{}), "draft")
-			chatModel.promptEditor = editor.edit
+			chatModel.editor = editor.edit
 			if test.inserting {
 				chatModel, _ = press(t, chatModel, letter('A'))
 			}
@@ -69,7 +70,7 @@ func TestCtrlGEditsThePromptInTheEditor(t *testing.T) {
 func TestFailedEditorKeepsTheInput(t *testing.T) {
 	editor := &fakeEditor{reply: "half-written"}
 	chatModel := typeText(t, newTestModel(&fakeChat{}), "draft")
-	chatModel.promptEditor = editor.edit
+	chatModel.editor = editor.edit
 	chatModel, _ = press(t, chatModel, ctrlG)
 	chatModel = finishEditing(chatModel, editor, errors.New("exit status 1"))
 	if got := chatModel.input.Value(); got != "draft" {
@@ -86,7 +87,7 @@ func TestFailedEditorKeepsTheInput(t *testing.T) {
 func TestCtrlGNeedsTheMainAgentsInput(t *testing.T) {
 	editor := &fakeEditor{}
 	chatModel := newTestModel(&fakeChat{})
-	chatModel.promptEditor = editor.edit
+	chatModel.editor = editor.edit
 	chatModel.agent = "subagent"
 	press(t, chatModel, ctrlG)
 	if editor.done != nil {
@@ -97,15 +98,22 @@ func TestCtrlGNeedsTheMainAgentsInput(t *testing.T) {
 func TestEditorArgv(t *testing.T) {
 	for _, test := range []struct {
 		editor string
+		line   int
 		want   []string
 	}{
-		{"", []string{"vi", "/tmp/prompt.md"}},
-		{"  ", []string{"vi", "/tmp/prompt.md"}},
-		{"nvim", []string{"nvim", "/tmp/prompt.md"}},
-		{"code --wait", []string{"code", "--wait", "/tmp/prompt.md"}},
+		{"", 0, []string{"vi", "/tmp/a.md"}},
+		{"  ", 0, []string{"vi", "/tmp/a.md"}},
+		{"nvim", 0, []string{"nvim", "/tmp/a.md"}},
+		{"code --wait", 0, []string{"code", "--wait", "/tmp/a.md"}},
+		{"", 7, []string{"vi", "+7", "/tmp/a.md"}},
+		{"/usr/bin/nvim -u NONE", 7, []string{"/usr/bin/nvim", "-u", "NONE", "+7", "/tmp/a.md"}},
+		{"emacsclient -t", 7, []string{"emacsclient", "-t", "+7", "/tmp/a.md"}},
+		{"hx", 7, []string{"hx", "/tmp/a.md:7"}},
+		{"code --wait", 7, []string{"code", "--wait", "--goto", "/tmp/a.md:7"}},
+		{"ed", 7, []string{"ed", "/tmp/a.md"}},
 	} {
-		if got := editorArgv(test.editor, "/tmp/prompt.md"); !slices.Equal(got, test.want) {
-			t.Errorf("editorArgv(%q) = %q, want %q", test.editor, got, test.want)
+		if got := editorArgv(test.editor, "/tmp/a.md", test.line); !slices.Equal(got, test.want) {
+			t.Errorf("editorArgv(%q, %d) = %q, want %q", test.editor, test.line, got, test.want)
 		}
 	}
 }

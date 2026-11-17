@@ -84,6 +84,27 @@ func (session *session) HostDiffView(ctx context.Context, scope port.DiffScope, 
 	return session.dependencies.DiffRenderer.HostView(ctx, diffRange, sideBySide)
 }
 
+func (session *session) FilePath(scope port.DiffScope, target port.DiffTarget) (string, error) {
+	if target.Repo == "" || target.Path == "" {
+		return "", errors.New("a file path needs a repo and a path")
+	}
+	if scope.Kind == port.ScopeWorktree {
+		session.mutex.Lock()
+		worktree, known := session.worktrees.Of(scope.Agent)
+		session.mutex.Unlock()
+		if !known {
+			return "", fmt.Errorf("subagent %s: %w", scope.Agent, domain.ErrNoWorktree)
+		}
+		return filepath.Join(worktree.Path, filepath.FromSlash(target.Path)), nil
+	}
+	for _, repo := range session.workspace.Repos {
+		if repo.Name == target.Repo {
+			return filepath.Join(repo.Path, filepath.FromSlash(target.Path)), nil
+		}
+	}
+	return "", fmt.Errorf("no repo %s in the workspace", target.Repo)
+}
+
 func (session *session) RenderChange(ctx context.Context, change domain.FileChange) (domain.RenderedDiff, error) {
 	return session.dependencies.DiffRenderer.RenderChange(ctx, change)
 }

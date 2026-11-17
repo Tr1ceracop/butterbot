@@ -1055,6 +1055,15 @@ func TestRenderedDiffsFollowTheScope(t *testing.T) {
 		t.Error("a host view of an unknown repo is accepted")
 	}
 
+	if path, err := chat.FilePath(turnScope, port.DiffTarget{Repo: "web", Path: "src/app.ts"}); err != nil || path != "/work/web/src/app.ts" {
+		t.Errorf("file path %q, %v", path, err)
+	}
+	for _, target := range []port.DiffTarget{{Repo: "web"}, {Path: "app.ts"}, {Repo: "docs", Path: "app.ts"}} {
+		if _, err := chat.FilePath(turnScope, target); err == nil {
+			t.Errorf("file path of %+v is accepted", target)
+		}
+	}
+
 	preview, err := chat.RenderChange(ctx, domain.FileChange{Path: "a.go", After: "x\n", Created: true})
 	if err != nil || preview.Files[0].NewPath != "a.go" {
 		t.Errorf("preview %+v, %v", preview, err)
@@ -1912,6 +1921,13 @@ func TestWorktreeScopeDiffsTheSubagentsWorktreeFromItsForkPoint(t *testing.T) {
 		if _, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeWorktree, Agent: agent}); !errors.Is(err, domain.ErrNoWorktree) {
 			t.Errorf("%s: %v", agent, err)
 		}
+	}
+	path, err := chat.FilePath(port.DiffScope{Kind: port.ScopeWorktree, Agent: "agent1"}, port.DiffTarget{Repo: "web", Path: "app.ts"})
+	if err != nil || path != "/work/web/.claude/worktrees/agent-a1/app.ts" {
+		t.Errorf("worktree file path %q, %v", path, err)
+	}
+	if _, err := chat.FilePath(port.DiffScope{Kind: port.ScopeWorktree, Agent: "nobody"}, port.DiffTarget{Repo: "web", Path: "app.ts"}); !errors.Is(err, domain.ErrNoWorktree) {
+		t.Errorf("file path without a worktree: %v", err)
 	}
 	if err := closeChat(t, chat); err != nil {
 		t.Fatal(err)

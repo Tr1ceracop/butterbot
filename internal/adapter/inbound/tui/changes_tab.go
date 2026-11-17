@@ -860,6 +860,8 @@ func (chatModel *model) handleChangesKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		return chatModel.startComment(), true
 	case "D", "S":
 		return chatModel.openHostView(keystroke == "S"), true
+	case "e":
+		return chatModel.editSelectedFile(), true
 	default:
 		return nil, false
 	}
@@ -877,11 +879,11 @@ func (chatModel model) changesKeys() []string {
 	case review.selecting:
 		return []string{"j/k extend", "c comment", "esc cancel"}
 	case chatModel.agent != "" && chatModel.diffPane.linesFocused:
-		return []string{"j/k line", "v select", "c comment", "pgup/pgdown scroll", "esc files"}
+		return []string{"j/k line", "v select", "c comment", "e edit", "pgup/pgdown scroll", "esc files"}
 	case chatModel.agent != "":
-		return []string{"j/k file", "enter lines", "tab tools", "esc close"}
+		return []string{"j/k file", "enter lines", "e edit", "tab tools", "esc close"}
 	case chatModel.diffPane.linesFocused:
-		return []string{"j/k line", "v select", "c comment", "pgup/pgdown scroll", "D host view", "S side by side", "esc files"}
+		return []string{"j/k line", "v select", "c comment", "e edit", "pgup/pgdown scroll", "D host view", "S side by side", "esc files"}
 	}
 	keys := []string{"j/k file", "enter lines", "t scope"}
 	switch chatModel.diffPane.scope.kind {
@@ -892,7 +894,7 @@ func (chatModel model) changesKeys() []string {
 	case port.ScopeAgent:
 		keys = append(keys, "[/] agent")
 	}
-	return append(keys, "D host view", "S side by side", "r reload", "tab tools", "esc close")
+	return append(keys, "e edit", "D host view", "S side by side", "r reload", "tab tools", "esc close")
 }
 
 // changesLines is the tab below its tab bar, height lines of width cells.

@@ -111,8 +111,8 @@ type model struct {
 	// copies of the model share them, and only Update writes to them.
 	changes  map[string]*renderedChange
 	markdown map[string]string
-	// promptEditor opens the input's text in an external editor.
-	promptEditor promptEditor
+	// editor opens a file, e.g. the input's text, in an external editor.
+	editor fileEditor
 
 	diffPane changesState
 	// calls follows every call's snapshots, shared by copies like changes.
@@ -181,7 +181,7 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 		input:            input,
 		changes:          map[string]*renderedChange{},
 		markdown:         map[string]string{},
-		promptEditor:     externalEditor,
+		editor:           externalEditor,
 		calls:            newCallLog(),
 		liveInterval:     liveRefreshInterval,
 		diffs:            map[diffKey]*loadedDiff{},
@@ -254,6 +254,9 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case promptEditedMsg:
 		chatModel.promptEdited(msg)
 		chatModel.layout(false)
+		return chatModel, nil
+	case fileEditedMsg:
+		chatModel.fileEdited(msg)
 		return chatModel, nil
 	case hostViewDoneMsg:
 		if msg.err != nil {

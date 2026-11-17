@@ -40,11 +40,13 @@ type fakeChat struct {
 	callErrors   map[port.DiffScope]error
 	callRequests []port.DiffScope
 	hostViews    []string
-	reviews      [][]domain.ReviewComment
-	models       []domain.AgentModel
-	modelsLoads  int
-	modelsSet    []string
-	sessionID    string
+	// workspaceRoot holds the repos FilePath resolves files in.
+	workspaceRoot string
+	reviews       [][]domain.ReviewComment
+	models        []domain.AgentModel
+	modelsLoads   int
+	modelsSet     []string
+	sessionID     string
 }
 
 func (chat *fakeChat) RenderChange(_ context.Context, change domain.FileChange) (domain.RenderedDiff, error) {
