@@ -57,9 +57,14 @@ func New(dependencies Dependencies) *Service {
 	return &Service{dependencies: dependencies}
 }
 
-// Open resumes the newest session no other process holds, unless New is
-// set or the agent cannot resume. ctx bounds the agent process.
+// Open resumes the session options choose, or starts a new one. ctx bounds
+// the agent process.
 func (service *Service) Open(ctx context.Context, options port.ChatOptions) (port.ChatSession, error) {
+	capabilities := service.dependencies.Launcher.Capabilities()
+	resumes := options.SessionID != "" || options.Continue
+	if resumes && !capabilities.Resume {
+		return nil, domain.ErrCannotResume
+	}
 	workspace, err := service.dependencies.Workspace.Workspace(ctx)
 	if err != nil {
 		return nil, err
@@ -67,12 +72,15 @@ func (service *Service) Open(ctx context.Context, options port.ChatOptions) (por
 	if len(workspace.Repos) == 0 && options.Warnings != nil {
 		_, _ = io.WriteString(options.Warnings, "no git repo in "+workspace.Root+"; turns have no diffs\n")
 	}
-	capabilities := service.dependencies.Launcher.Capabilities()
 	claim := sessionClaim{release: func() error { return nil }}
-	if !options.New && capabilities.Resume {
-		if claim, err = service.claimLatest(); err != nil {
-			return nil, err
-		}
+	switch {
+	case options.Continue:
+		claim, err = service.claimNewest()
+	case options.SessionID != "":
+		claim, err = service.claim(options.SessionID)
+	}
+	if err != nil {
+		return nil, err
 	}
 	var history []domain.ChatEntry
 	if claim.sessionID != "" {
@@ -92,25 +100,45 @@ func (service *Service) Open(ctx context.Context, options port.ChatOptions) (por
 	return startSession(service.dependencies, workspace, agent, capabilities, claim, history), nil
 }
 
+func (service *Service) Sessions() ([]domain.SessionSummary, error) {
+	return service.dependencies.Conversations.Sessions()
+}
+
 type sessionClaim struct {
 	sessionID string
 	release   func() error
 }
 
-func (service *Service) claimLatest() (sessionClaim, error) {
-	sessionIDs, err := service.dependencies.Conversations.Sessions()
+func (service *Service) claimNewest() (sessionClaim, error) {
+	sessions, err := service.dependencies.Conversations.Sessions()
 	if err != nil {
 		return sessionClaim{}, err
 	}
-	for _, sessionID := range sessionIDs {
-		release, err := service.dependencies.Conversations.Lock(sessionID)
+	for _, summary := range sessions {
+		release, err := service.dependencies.Conversations.Lock(summary.ID)
 		if errors.Is(err, domain.ErrSessionInUse) {
 			continue
 		}
 		if err != nil {
 			return sessionClaim{}, err
 		}
-		return sessionClaim{sessionID: sessionID, release: release}, nil
+		return sessionClaim{sessionID: summary.ID, release: release}, nil
 	}
-	return sessionClaim{release: func() error { return nil }}, nil
+	return sessionClaim{}, domain.ErrNoSessionToResume
+}
+
+func (service *Service) claim(sessionID string) (sessionClaim, error) {
+	sessions, err := service.dependencies.Conversations.Sessions()
+	if err != nil {
+		return sessionClaim{}, err
+	}
+	found, err := domain.FindSession(sessions, sessionID)
+	if err != nil {
+		return sessionClaim{}, err
+	}
+	release, err := service.dependencies.Conversations.Lock(found.ID)
+	if err != nil {
+		return sessionClaim{}, err
+	}
+	return sessionClaim{sessionID: found.ID, release: release}, nil
 }

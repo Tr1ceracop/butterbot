@@ -48,15 +48,17 @@ into `develop` (no cherry-picks).
 ## Usage
 
 ```
-butterbot [--dir DIR] [--state DIR] [--new] [--yolo] [--agent-type claude] [-- claude args…]
+butterbot [--dir DIR] [--state DIR] [-s [ID] | -c] [--yolo] [--agent-type claude] [-- claude args…]
 butterbot [flags] --agent -- agent command…
+butterbot completion bash|zsh|fish
 ```
 
 | Flag | Does |
 |------|------|
 | `--dir DIR` | workspace root (default: see below) |
 | `--state DIR` | keep sessions and snapshots in DIR instead of `<root>/.butterbot` |
-| `--new` | start a new session instead of resuming the newest free one |
+| `-s`, `--session ID` | resume the session ID, or the only one whose ID starts with it; alone, start with the session list (`:sessions`) |
+| `-c`, `--continue` | resume the most recently used session no other butterbot has open |
 | `--yolo` | skip permission prompts (`--dangerously-skip-permissions`) |
 | `--agent-type TYPE` | the agent: `claude` (Claude Code, default; the only one so far) |
 | `--agent` | the arguments after `--` are the agent command, run instead of `claude` |
@@ -73,6 +75,11 @@ butterbot appends its own flags to the agent command (`-p`, stream-json in and
 out, `--permission-prompt-tool stdio` or `--dangerously-skip-permissions`,
 `--append-system-prompt`, `--resume`), then the claude args. It needs a terminal.
 
+`butterbot completion bash|zsh|fish` prints a completion script; `-s <tab>`
+cycles through the workspace's sessions, newest first, described by when they
+were used, their turns and first message. The nix package installs the
+scripts; elsewhere, e.g. `source <(butterbot completion zsh)` in `~/.zshrc`.
+
 ## How it works
 
 - **Workspace.** The root is `--dir`, else the nearest directory from the
@@ -86,8 +93,9 @@ out, `--permission-prompt-tool stdio` or `--dangerously-skip-permissions`,
   `snapshots/<repo>.git`, where `<workspace>` is a hash of the root, so several
   workspaces can share one `--state`. It contains a `.gitignore` of `*`, so it
   never shows in `git status`.
-- **Sessions.** Claude owns them. butterbot resumes the newest session no other
-  butterbot holds (`flock` on `<session>.lock`); `--new` starts a fresh one. The
+- **Sessions.** Claude owns them. Each run starts a new session; `-s ID`,
+  `-c` or `:session ID` resumes one, which no other butterbot may hold (`flock`
+  on `<session>.lock`). The
   session log keeps what Claude's transcript does not: tool output (up to
   64 KB per call), turn records with snapshots and stats, review comments,
   permission answers. A resumed session renders its history from it.
@@ -196,6 +204,8 @@ butterbot starts in **normal** mode, like vim. The status bar shows the mode.
 | `:agent <name>` | show an agent's view; `main` for the main agent |
 | `:tooluse` / `:changes` | open the pane on Tools / Changes |
 | `:usage` | context size per agent, session totals, rate limits |
+| `:sessions` / `:session` | list the workspace's sessions to switch to one, or to a new session |
+| `:session <id>` / `:session new` | switch to a session by ID or ID prefix, or to a new one; asks first while a turn or background tasks run |
 | `:mouse on` / `:mouse off` | mouse mode |
 | `:q` / `:quit` | quit; asks first while a turn or background tasks run |
 

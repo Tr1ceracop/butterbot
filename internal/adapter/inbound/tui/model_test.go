@@ -44,6 +44,7 @@ type fakeChat struct {
 	models       []domain.AgentModel
 	modelsLoads  int
 	modelsSet    []string
+	sessionID    string
 }
 
 func (chat *fakeChat) RenderChange(_ context.Context, change domain.FileChange) (domain.RenderedDiff, error) {
@@ -69,6 +70,7 @@ func (chat *fakeChat) SetModel(_ context.Context, name string) (domain.AgentMode
 	return chosen, nil
 }
 
+func (chat *fakeChat) SessionID() string           { return chat.sessionID }
 func (chat *fakeChat) History() []domain.ChatEntry { return chat.history }
 func (chat *fakeChat) Turns() []domain.Turn        { return chat.turns }
 func (chat *fakeChat) RunningTurn() int            { return chat.running }

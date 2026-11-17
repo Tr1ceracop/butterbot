@@ -13,6 +13,7 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/git"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/localfs"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/localprocess"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/service/chat"
 )
@@ -27,7 +28,7 @@ var Commit = ""
 var agentTypes = []string{"claude"}
 
 func Run(ctx context.Context) error {
-	return cli.New(openChat, cli.Build{Version: Version, Commit: Commit}, agentTypes).ExecuteContext(ctx)
+	return cli.New(openChat, listSessions, cli.Build{Version: Version, Commit: Commit}, agentTypes).ExecuteContext(ctx)
 }
 
 // ExitCode passes on the exit status of a process butterbot ran.
@@ -39,17 +40,7 @@ func ExitCode(err error) int {
 }
 
 func openChat(ctx context.Context, settings cli.Settings) (port.Chat, error) {
-	workingDir, err := os.Getwd()
-	if err != nil {
-		return nil, err
-	}
-	home, _ := os.UserHomeDir()
-	layout, err := fsstate.Locate(ctx, fsstate.LayoutOptions{
-		WorkingDir: workingDir,
-		Home:       home,
-		Dir:        settings.Dir,
-		StateDir:   settings.StateDir,
-	})
+	layout, err := locateLayout(ctx, settings)
 	if err != nil {
 		return nil, err
 	}
@@ -63,12 +54,34 @@ func openChat(ctx context.Context, settings cli.Settings) (port.Chat, error) {
 	return newChat(layout, launcher), nil
 }
 
+func listSessions(ctx context.Context, settings cli.Settings) ([]domain.SessionSummary, error) {
+	layout, err := locateLayout(ctx, settings)
+	if err != nil {
+		return nil, err
+	}
+	return fsstate.NewConversationStore(layout.SessionsDir(), claudecode.DescribeTool).Sessions()
+}
+
 func newLauncher(settings cli.Settings) (port.AgentLauncher, error) {
 	switch settings.AgentType {
 	case "claude":
 		return claudecode.NewLauncher(localprocess.Spawner{}, settings.AgentCommand, settings.AgentKillCommand), nil
 	}
 	return nil, fmt.Errorf("unknown agent type %q", settings.AgentType)
+}
+
+func locateLayout(ctx context.Context, settings cli.Settings) (fsstate.Layout, error) {
+	workingDir, err := os.Getwd()
+	if err != nil {
+		return fsstate.Layout{}, err
+	}
+	home, _ := os.UserHomeDir()
+	return fsstate.Locate(ctx, fsstate.LayoutOptions{
+		WorkingDir: workingDir,
+		Home:       home,
+		Dir:        settings.Dir,
+		StateDir:   settings.StateDir,
+	})
 }
 
 func newChat(layout fsstate.Layout, launcher port.AgentLauncher) *chat.Service {

@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -23,7 +24,7 @@ func (recorder *launchRecorder) Launch(_ context.Context, _ string, launch domai
 	return &scriptedAgent{work: func() {}, events: make(chan domain.AgentEvent, 8)}, nil
 }
 
-func TestWorkspacesSharingStateResumeOnlyTheirOwnSessions(t *testing.T) {
+func TestWorkspacesSharingStateSeeOnlyTheirOwnSessions(t *testing.T) {
 	isolateGitConfig(t)
 	ctx := context.Background()
 	base := resolvedTempDir(t)
@@ -44,9 +45,18 @@ func TestWorkspacesSharingStateResumeOnlyTheirOwnSessions(t *testing.T) {
 		layouts[workspaceName] = layout
 	}
 
+	otherSession := map[string]string{"first": "second-session", "second": "first-session"}
 	for workspaceName, wantSessionID := range workspaceSessions {
 		launcher := &launchRecorder{}
-		chat, err := newChat(layouts[workspaceName], launcher).Open(ctx, port.ChatOptions{})
+		service := newChat(layouts[workspaceName], launcher)
+		sessions, err := service.Sessions()
+		if err != nil || len(sessions) != 1 || sessions[0].ID != wantSessionID {
+			t.Errorf("%s lists %+v, %v", workspaceName, sessions, err)
+		}
+		if _, err := service.Open(ctx, port.ChatOptions{SessionID: otherSession[workspaceName]}); !errors.Is(err, domain.ErrNoSuchSession) {
+			t.Errorf("%s opening %s: got %v, want %v", workspaceName, otherSession[workspaceName], err, domain.ErrNoSuchSession)
+		}
+		chat, err := service.Open(ctx, port.ChatOptions{SessionID: wantSessionID})
 		if err != nil {
 			t.Fatal(err)
 		}

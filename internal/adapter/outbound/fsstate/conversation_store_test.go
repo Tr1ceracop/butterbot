@@ -120,14 +120,82 @@ func TestConversationStoreSessionsNewestFirst(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"newest", "middle", "old"}; !reflect.DeepEqual(sessions, want) {
-		t.Errorf("got %v, want %v", sessions, want)
+	if got, want := idsOf(sessions), []string{"newest", "middle", "old"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
 	}
 
 	unknown, err := NewConversationStore(filepath.Join(t.TempDir(), "absent"), nil).Sessions()
 	if err != nil || unknown != nil {
 		t.Errorf("got %v, %v; want nil, nil", unknown, err)
 	}
+}
+
+func TestConversationStoreSummarizesSessions(t *testing.T) {
+	dir := t.TempDir()
+	store := NewConversationStore(dir, nil)
+	entries := []domain.ChatEntry{
+		domain.AgentReply{Text: "hello"},
+		domain.UserText{Text: "fix the bug"},
+		domain.TurnRecorded{Turn: domain.Turn{Index: 1}},
+		domain.UserText{Text: "and the test"},
+		domain.TurnRecorded{Turn: domain.Turn{Index: 2}},
+	}
+	for _, entry := range entries {
+		if err := store.Append("held", entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := store.Append("free", domain.AgentReply{Text: "hi"}); err != nil {
+		t.Fatal(err)
+	}
+	logFile, err := os.OpenFile(filepath.Join(dir, "free.jsonl"), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := logFile.WriteString("not json\n"); err != nil {
+		t.Fatal(err)
+	}
+	logFile.Close()
+	release, err := store.Lock("held")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	freeRelease, err := store.Lock("free")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := freeRelease(); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions, err := store.Sessions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]domain.SessionSummary{}
+	for _, summary := range sessions {
+		summary.LastUsed = time.Time{}
+		byID[summary.ID] = summary
+	}
+	want := map[string]domain.SessionSummary{
+		"held": {ID: "held", FirstMessage: "fix the bug", Turns: 2, InUse: true},
+		"free": {ID: "free"},
+	}
+	if !reflect.DeepEqual(byID, want) {
+		t.Errorf("got %+v, want %+v", byID, want)
+	}
+	if _, err := store.Lock("free"); err != nil {
+		t.Errorf("listing left free locked: %v", err)
+	}
+}
+
+func idsOf(sessions []domain.SessionSummary) []string {
+	var ids []string
+	for _, summary := range sessions {
+		ids = append(ids, summary.ID)
+	}
+	return ids
 }
 
 func TestConversationStoreLockIsExclusive(t *testing.T) {
@@ -357,8 +425,8 @@ func TestConversationStoreSessionsArePerWorkspace(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(sessions, want) {
-			t.Errorf("got %v, want %v", sessions, want)
+		if got := idsOf(sessions); !reflect.DeepEqual(got, want) {
+			t.Errorf("got %v, want %v", got, want)
 		}
 	}
 }

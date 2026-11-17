@@ -115,7 +115,7 @@ func TestChatEndToEnd(t *testing.T) {
 	target := filepath.Join(root, "butterbot-chat-e2e.txt")
 	repoName := filepath.Base(root)
 
-	chat, err := newChat(layout, claudecode.NewLauncher(localprocess.Spawner{}, nil, nil)).Open(ctx, port.ChatOptions{New: true, AgentArgs: []string{"--model", "haiku"}})
+	chat, err := newChat(layout, claudecode.NewLauncher(localprocess.Spawner{}, nil, nil)).Open(ctx, port.ChatOptions{AgentArgs: []string{"--model", "haiku"}})
 	if err != nil {
 		t.Fatal(err)
 	}

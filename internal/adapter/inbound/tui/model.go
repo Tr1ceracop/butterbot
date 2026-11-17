@@ -135,8 +135,13 @@ type model struct {
 	contexts   map[string]domain.ContextUsage
 	rateLimits []domain.RateLimit
 	// usageOpen shows :usage instead of the chat.
-	usageOpen   bool
-	modelChoice modelChoice
+	usageOpen     bool
+	modelChoice   modelChoice
+	sessionChoice sessionChoice
+	// listSessions lists the sessions :sessions offers; nil offers none.
+	listSessions func() ([]domain.SessionSummary, error)
+	// exit is what the user left for, set before quitting.
+	exit Exit
 
 	// The editor in focus, the input or the comment editor, is in normal
 	// mode unless inserting. scrolling is normal mode's k gone past the
@@ -165,6 +170,8 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 	chatModel := model{
 		ctx:              ctx,
 		chat:             chat,
+		sessionID:        chat.SessionID(),
+		listSessions:     options.ListSessions,
 		name:             options.Name,
 		branch:           options.Branch,
 		mouse:            true,
@@ -197,6 +204,7 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 			chatModel.markComments(comments.Comments)
 		}
 	}
+	chatModel.sessionChoice.open = options.OpenSessions && chatModel.canSwitchSessions()
 	// Nothing runs yet in this process: what a previous one left open is over.
 	chatModel.transcript.stopAll()
 	if turns := chat.Turns(); len(turns) > 0 {
@@ -206,7 +214,11 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 }
 
 func (chatModel model) Init() tea.Cmd {
-	return tea.Batch(textarea.Blink, tea.RequestBackgroundColor)
+	var loadSessions tea.Cmd
+	if chatModel.sessionChoice.open {
+		loadSessions = chatModel.loadSessions()
+	}
+	return tea.Batch(textarea.Blink, tea.RequestBackgroundColor, loadSessions)
 }
 
 func (chatModel model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -260,6 +272,14 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		chatModel.modelSet(msg)
 		chatModel.layout(false)
 		return chatModel, nil
+	case sessionsLoadedMsg:
+		chatModel.sessionsLoaded(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case sessionFoundMsg:
+		cmd := chatModel.sessionFound(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
 	case updateMsg:
 		chatModel.apply(msg.update)
 		return chatModel, chatModel.startSpinner()
@@ -333,6 +353,7 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return chatModel, tea.Quit
 		case "n", "esc":
 			chatModel.confirmingQuit = false
+			chatModel.exit = Exit{}
 		}
 		return chatModel, nil
 	}
@@ -387,6 +408,11 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if chatModel.modelChoice.open {
 		cmd := chatModel.handleModelsKey(keystroke)
+		chatModel.layout(false)
+		return chatModel, cmd
+	}
+	if chatModel.sessionChoice.open {
+		cmd := chatModel.handleSessionsKey(keystroke)
 		chatModel.layout(false)
 		return chatModel, cmd
 	}
@@ -688,6 +714,9 @@ func (chatModel model) bodyView() string {
 		if chatModel.modelChoice.open {
 			chatLines = chatModel.modelsLines(chatModel.chatWidth(), height)
 		}
+		if chatModel.sessionChoice.open {
+			chatLines = chatModel.sessionsLines(chatModel.chatWidth(), height)
+		}
 		paneLines := chatModel.paneView(chatModel.paneWidth(), height)
 		separator := dimStyle.Render("│")
 		for index := range chatLines {
@@ -702,6 +731,8 @@ func (chatModel model) bodyView() string {
 		return strings.Join(chatModel.usageLines(width, height), "\n")
 	case chatModel.modelChoice.open:
 		return strings.Join(chatModel.modelsLines(width, height), "\n")
+	case chatModel.sessionChoice.open:
+		return strings.Join(chatModel.sessionsLines(width, height), "\n")
 	}
 	return chatModel.chatView()
 }
@@ -826,6 +857,8 @@ func (chatModel model) statusView() string {
 		keys = []string{"esc back"}
 	case chatModel.modelChoice.open:
 		keys = []string{"j/k select", "enter use", "esc back"}
+	case chatModel.sessionChoice.open:
+		keys = []string{"j/k select", "enter open", "esc back"}
 	case chatModel.paneHasKeys():
 		keys = chatModel.paneKeys()
 	case chatModel.stopped:
@@ -882,15 +915,19 @@ func (chatModel model) statusView() string {
 }
 
 func (chatModel model) quitQuestion() string {
+	leave := "Quit"
+	if chatModel.exit.Switch {
+		leave = "Switch sessions"
+	}
 	if chatModel.busy {
-		return "A turn is running. Quit and stop the agent? y/n"
+		return "A turn is running. " + leave + " and stop the agent? y/n"
 	}
 	noun := "background task"
 	if !slices.ContainsFunc(chatModel.runningTasks, func(task domain.Task) bool { return task.Kind != domain.TaskSubagent }) {
 		noun = "background agent"
 	}
 	count := len(chatModel.runningTasks)
-	return fmt.Sprintf("%d %s running. Quit and stop %s? y/n", count, plural(count, noun, noun+"s"), plural(count, "it", "them"))
+	return fmt.Sprintf("%d %s running. %s and stop %s? y/n", count, plural(count, noun, noun+"s"), leave, plural(count, "it", "them"))
 }
 
 func (chatModel model) paneKeys() []string {

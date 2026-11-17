@@ -74,7 +74,7 @@ func TestChatRendersTurnAndBranchDiffs(t *testing.T) {
 		work:   func() { writeFiles(t, root, map[string]string{"keep.txt": "1\n\n3\nvier\n"}) },
 		events: make(chan domain.AgentEvent),
 	}
-	chat, err := newChat(layoutAt(t, root), agent).Open(ctx, port.ChatOptions{New: true})
+	chat, err := newChat(layoutAt(t, root), agent).Open(ctx, port.ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestChatSnapshotsEveryRepoOfAMultiRepoWorkspace(t *testing.T) {
 		events: make(chan domain.AgentEvent),
 	}
 	var warnings strings.Builder
-	chat, err := newChat(layoutAt(t, root), agent).Open(ctx, port.ChatOptions{New: true, Warnings: &warnings})
+	chat, err := newChat(layoutAt(t, root), agent).Open(ctx, port.ChatOptions{Warnings: &warnings})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestChatWarnsAboutAWorkspaceWithoutRepos(t *testing.T) {
 	root := resolvedTempDir(t)
 	agent := &scriptedAgent{work: func() {}, events: make(chan domain.AgentEvent, 8)}
 	var warnings strings.Builder
-	chat, err := newChat(layoutAt(t, root), agent).Open(context.Background(), port.ChatOptions{New: true, Warnings: &warnings})
+	chat, err := newChat(layoutAt(t, root), agent).Open(context.Background(), port.ChatOptions{Warnings: &warnings})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func TestChatDiffsToolCallsAndAgentsApart(t *testing.T) {
 		agent.events <- domain.ToolResult{ToolUseID: "agent1"}
 		call("edit2", "", domain.ToolEdit, func() { writeFiles(t, root, map[string]string{"main.txt": "one\n2\n3\n4\n5\nsix\n"}) })
 	}
-	chat, err := newChat(layoutAt(t, root), agent).Open(ctx, port.ChatOptions{New: true})
+	chat, err := newChat(layoutAt(t, root), agent).Open(ctx, port.ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

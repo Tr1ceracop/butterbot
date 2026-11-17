@@ -32,7 +32,7 @@ func TestChatDiffsASubagentsWorktreeApartFromTheWorkspace(t *testing.T) {
 		writeFiles(t, worktreePath, map[string]string{"new.txt": "from the worktree\n"})
 		writeFiles(t, root, map[string]string{"main.txt": "main, edited\n"})
 	}
-	chat, err := newChat(layoutAt(t, root), agent).Open(ctx, port.ChatOptions{New: true})
+	chat, err := newChat(layoutAt(t, root), agent).Open(ctx, port.ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

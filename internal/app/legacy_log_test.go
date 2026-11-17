@@ -33,7 +33,7 @@ func TestResumedOldLogGetsToolActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	launcher := &launchRecorder{}
-	chat, err := newChat(layout, launcher).Open(context.Background(), port.ChatOptions{})
+	chat, err := newChat(layout, launcher).Open(context.Background(), port.ChatOptions{SessionID: "old-session"})
 	if err != nil {
 		t.Fatal(err)
 	}

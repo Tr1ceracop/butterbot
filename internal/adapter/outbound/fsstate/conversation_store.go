@@ -12,7 +12,6 @@ import (
 	"sort"
 	"strings"
 	"syscall"
-	"time"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
@@ -47,7 +46,7 @@ type logRecord struct {
 	Entry json.RawMessage `json:"entry"`
 }
 
-func (store *ConversationStore) Sessions() ([]string, error) {
+func (store *ConversationStore) Sessions() ([]domain.SessionSummary, error) {
 	dirEntries, err := os.ReadDir(store.dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -55,30 +54,90 @@ func (store *ConversationStore) Sessions() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	type session struct {
-		id       string
-		modified time.Time
-	}
-	var sessions []session
+	var sessions []domain.SessionSummary
 	for _, dirEntry := range dirEntries {
 		sessionID, isLog := strings.CutSuffix(dirEntry.Name(), logExtension)
 		if !isLog || !dirEntry.Type().IsRegular() || domain.ValidateSessionID(sessionID) != nil {
 			continue
 		}
 		info, err := dirEntry.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		sessions = append(sessions, session{id: sessionID, modified: info.ModTime()})
+		summary, err := store.summarize(sessionID)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		summary.LastUsed = info.ModTime()
+		sessions = append(sessions, summary)
 	}
 	sort.SliceStable(sessions, func(left, right int) bool {
-		return sessions[left].modified.After(sessions[right].modified)
+		return sessions[left].LastUsed.After(sessions[right].LastUsed)
 	})
-	sessionIDs := make([]string, len(sessions))
-	for index, session := range sessions {
-		sessionIDs[index] = session.id
+	return sessions, nil
+}
+
+// summarize reads a log's first message and turns. Lines it cannot read
+// are skipped: one damaged log must not hide the others.
+func (store *ConversationStore) summarize(sessionID string) (domain.SessionSummary, error) {
+	summary := domain.SessionSummary{ID: sessionID}
+	logFile, err := os.Open(store.logPath(sessionID))
+	if err != nil {
+		return summary, err
 	}
-	return sessionIDs, nil
+	defer logFile.Close()
+	summary.InUse, err = store.inUse(sessionID)
+	if err != nil {
+		return summary, err
+	}
+	reader := bufio.NewReader(logFile)
+	for {
+		line, readErr := reader.ReadBytes('\n')
+		var record logRecord
+		if json.Unmarshal(line, &record) == nil {
+			switch record.Kind {
+			case "turn_recorded":
+				summary.Turns++
+			case "user_text":
+				var text domain.UserText
+				if summary.FirstMessage == "" && json.Unmarshal(record.Entry, &text) == nil {
+					summary.FirstMessage = text.Text
+				}
+			}
+		}
+		if errors.Is(readErr, io.EOF) {
+			return summary, nil
+		}
+		if readErr != nil {
+			return summary, readErr
+		}
+	}
+}
+
+// inUse tries a shared flock on the session's lock. A Lock of the session
+// in that instant fails as in use; the window is a few syscalls.
+func (store *ConversationStore) inUse(sessionID string) (bool, error) {
+	lockFile, err := os.Open(filepath.Join(store.dir, sessionID+lockExtension))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	defer lockFile.Close()
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return true, nil
+		}
+		return false, err
+	}
+	return false, syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
 }
 
 func (store *ConversationStore) Lock(sessionID string) (func() error, error) {

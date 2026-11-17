@@ -41,6 +41,8 @@ type session struct {
 	runningTurn domain.Turn
 	permissions map[string]domain.PermissionRequested
 	release     func() error
+	// loggedAs mirrors sessionID for callers outside the pump.
+	loggedAs string
 
 	renderedMutex sync.Mutex
 	rendered      map[domain.DiffRange]domain.RenderedDiff
@@ -142,6 +144,7 @@ func startSession(dependencies Dependencies, workspace domain.Workspace, agent p
 		toolStarts:    map[string]toolStart{},
 		release:       claim.release,
 		sessionID:     claim.sessionID,
+		loggedAs:      claim.sessionID,
 		nextTurn:      nextTurn,
 		nextComment:   commentCount(history) + 1,
 		running:       map[string]runningTask{},
@@ -153,7 +156,13 @@ func startSession(dependencies Dependencies, workspace domain.Workspace, agent p
 func (session *session) Workspace() domain.Workspace            { return session.workspace }
 func (session *session) Capabilities() domain.AgentCapabilities { return session.capabilities }
 func (session *session) History() []domain.ChatEntry            { return session.history }
-func (session *session) Updates() <-chan domain.ChatUpdate      { return session.updates }
+
+func (session *session) SessionID() string {
+	session.mutex.Lock()
+	defer session.mutex.Unlock()
+	return session.loggedAs
+}
+func (session *session) Updates() <-chan domain.ChatUpdate { return session.updates }
 
 func (session *session) Turns() []domain.Turn {
 	session.mutex.Lock()
@@ -819,6 +828,7 @@ func (session *session) bind(sessionID string) {
 	session.mutex.Lock()
 	previousRelease := session.release
 	session.release = release
+	session.loggedAs = sessionID
 	session.mutex.Unlock()
 	if previousRelease != nil {
 		if err := previousRelease(); err != nil {

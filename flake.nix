@@ -21,6 +21,13 @@
         ldflags = ["-s" "-w" "-X ${appPkg}.Version=v${version}" "-X ${appPkg}.Commit=${commit}"];
         vendorHash = "sha256-qQJGAPNDX9sUK8wSW0lidZDLHs0tFGu7q8MAtO+6AlY=";
         nativeCheckInputs = [pkgs.git];
+        nativeBuildInputs = [pkgs.installShellFiles];
+        postInstall = pkgs.lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
+          installShellCompletion --cmd butterbot \
+            --bash <($out/bin/butterbot completion bash) \
+            --zsh <($out/bin/butterbot completion zsh) \
+            --fish <($out/bin/butterbot completion fish)
+        '';
         meta.mainProgram = "butterbot";
       };
     });

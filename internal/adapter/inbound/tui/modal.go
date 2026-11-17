@@ -20,7 +20,7 @@ type commandLine struct {
 }
 
 // commandNames are the commands, in the order completion offers them.
-var commandNames = []string{"agents", "agent", "changes", "tooluse", "usage", "models", "model", "mouse", "quit", "q"}
+var commandNames = []string{"agents", "agent", "changes", "tooluse", "usage", "models", "model", "sessions", "session", "mouse", "quit", "q"}
 
 // completions are the whole command lines that complete text: commands,
 // then an agent's handle or a mode as their argument.
@@ -45,6 +45,8 @@ func (chatModel model) completions(text string) []string {
 		arguments = []string{"on", "off"}
 	case "model":
 		arguments = chatModel.modelCompletions()
+	case "session":
+		arguments = chatModel.sessionCompletions()
 	}
 	var matches []string
 	for _, candidate := range arguments {
@@ -66,10 +68,15 @@ func (chatModel model) ghost() string {
 	return ""
 }
 
-// openCommandLine also loads the models, for :model's completion.
+// openCommandLine also loads the models and sessions, for :model's and
+// :session's completion.
 func (chatModel *model) openCommandLine() tea.Cmd {
 	chatModel.command = commandLine{active: true, choice: -1}
-	return chatModel.loadModels()
+	var loadSessions tea.Cmd
+	if !chatModel.sessionChoice.loaded {
+		loadSessions = chatModel.loadSessions()
+	}
+	return tea.Batch(chatModel.loadModels(), loadSessions)
 }
 
 // handleCommandKey edits the command line: tab cycles through the
@@ -143,6 +150,13 @@ func (chatModel *model) runCommand(text string) tea.Cmd {
 			return chatModel.openModels()
 		}
 		return chatModel.setModel(argument)
+	case "sessions":
+		return chatModel.openSessions()
+	case "session":
+		if argument == "" {
+			return chatModel.openSessions()
+		}
+		return chatModel.findSession(argument)
 	case "agent":
 		agentID, known := chatModel.transcript.agentByHandle(argument)
 		if !known {

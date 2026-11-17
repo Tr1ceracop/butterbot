@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/colorprofile"
 
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
 
@@ -25,10 +26,15 @@ type Options struct {
 	Theme   Theme
 	Input   io.Reader
 	Output  io.Writer
+	// ListSessions lists the sessions :sessions offers; nil offers none.
+	ListSessions func() ([]domain.SessionSummary, error)
+	// OpenSessions starts with :sessions open.
+	OpenSessions bool
 }
 
-// Run shows the chat until the user quits, then closes it.
-func Run(ctx context.Context, chat port.ChatSession, options Options) error {
+// Run shows the chat until the user quits or switches sessions, then
+// closes it.
+func Run(ctx context.Context, chat port.ChatSession, options Options) (Exit, error) {
 	applyTheme(options.Theme)
 	programOptions := []tea.ProgramOption{
 		tea.WithContext(ctx),
@@ -50,12 +56,16 @@ func Run(ctx context.Context, chat port.ChatSession, options Options) error {
 		runErr = nil
 	}
 	closeChat := chat.Close
-	if quitModel, ok := finalModel.(model); ok && quitModel.killOnQuit {
-		closeChat = chat.Kill
+	var exit Exit
+	if quitModel, ok := finalModel.(model); ok {
+		exit = quitModel.exit
+		if quitModel.killOnQuit {
+			closeChat = chat.Kill
+		}
 	}
 	// The user quit: an agent exiting non-zero on the closed input, e.g.
 	// after an interrupted turn, is no error; a crash showed in the chat.
-	return errors.Join(runErr, withoutExitErrors(closeChat()))
+	return exit, errors.Join(runErr, withoutExitErrors(closeChat()))
 }
 
 // announcesTrueColor tells whether $COLORTERM promises 24-bit colour. The

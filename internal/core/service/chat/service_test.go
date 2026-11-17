@@ -232,8 +232,14 @@ func newFakeConversations() *fakeConversations {
 	return &fakeConversations{logs: map[string][]domain.ChatEntry{}, locked: map[string]bool{}}
 }
 
-func (store *fakeConversations) Sessions() ([]string, error) {
-	return store.sessions, nil
+func (store *fakeConversations) Sessions() ([]domain.SessionSummary, error) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	var sessions []domain.SessionSummary
+	for _, sessionID := range store.sessions {
+		sessions = append(sessions, domain.SessionSummary{ID: sessionID, InUse: store.locked[sessionID]})
+	}
+	return sessions, nil
 }
 
 func (store *fakeConversations) Lock(sessionID string) (func() error, error) {
@@ -492,6 +498,9 @@ func TestNewSessionLogsOnceTheAgentNamesIt(t *testing.T) {
 
 	fixture.agent.events <- domain.SessionStarted{SessionID: "s1", Model: "haiku"}
 	expectUpdates(t, chat, domain.SessionBound{SessionID: "s1", Model: "haiku"})
+	if got := chat.SessionID(); got != "s1" {
+		t.Errorf("session id %q after binding, want s1", got)
+	}
 	if !fixture.conversations.isLocked("s1") {
 		t.Error("new session not locked")
 	}
@@ -541,21 +550,23 @@ func TestNewSessionLogsOnceTheAgentNamesIt(t *testing.T) {
 	}
 }
 
-func TestResumesNewestFreeSession(t *testing.T) {
+func TestResumesTheChosenSession(t *testing.T) {
 	fixture := newFixture()
 	fixture.conversations.sessions = []string{"s2", "s1"}
-	fixture.conversations.locked["s2"] = true
 	fixture.conversations.logs["s1"] = []domain.ChatEntry{
 		domain.UserText{Text: "earlier"},
 		domain.TurnRecorded{Turn: domain.Turn{Index: 3}},
 	}
 	ctx := context.Background()
-	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
+	chat, err := fixture.service.Open(ctx, port.ChatOptions{SessionID: "s1"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fixture.launcher.launches[0].ResumeSessionID != "s1" || !fixture.conversations.isLocked("s1") {
+	if fixture.launcher.launches[0].ResumeSessionID != "s1" || !fixture.conversations.isLocked("s1") || fixture.conversations.isLocked("s2") {
 		t.Errorf("launch %+v, s1 locked %v", fixture.launcher.launches[0], fixture.conversations.isLocked("s1"))
+	}
+	if chat.SessionID() != "s1" {
+		t.Errorf("session id %q, want s1 before the agent reports it", chat.SessionID())
 	}
 	if len(chat.History()) != 2 || len(chat.Turns()) != 1 {
 		t.Errorf("history %v, turns %v", chat.History(), chat.Turns())
@@ -579,25 +590,98 @@ func TestResumesNewestFreeSession(t *testing.T) {
 	}
 }
 
-func TestNewIgnoresStoredSessions(t *testing.T) {
+func TestResumesBySessionIDPrefix(t *testing.T) {
 	fixture := newFixture()
-	fixture.conversations.sessions = []string{"s1"}
-	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{New: true})
+	fixture.conversations.sessions = []string{"0c078ae2-2f24", "101b5f2c-a1c9"}
+	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{SessionID: "0c07"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fixture.launcher.launches[0].ResumeSessionID != "" || fixture.conversations.isLocked("s1") {
-		t.Errorf("launch %+v", fixture.launcher.launches[0])
+	if fixture.launcher.launches[0].ResumeSessionID != "0c078ae2-2f24" || chat.SessionID() != "0c078ae2-2f24" {
+		t.Errorf("launch %+v, session id %q", fixture.launcher.launches[0], chat.SessionID())
 	}
 	if err := closeChat(t, chat); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestAgentWithoutResumeStartsFresh(t *testing.T) {
+func TestOpenRefusesSessionsItCannotResume(t *testing.T) {
+	for name, test := range map[string]struct {
+		sessionID string
+		wantErr   error
+	}{
+		"unknown":   {"s9", domain.ErrNoSuchSession},
+		"ambiguous": {"s", domain.ErrAmbiguousSession},
+		"held":      {"s2", domain.ErrSessionInUse},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newFixture()
+			fixture.conversations.sessions = []string{"s1", "s2"}
+			fixture.conversations.locked["s2"] = true
+			if _, err := fixture.service.Open(context.Background(), port.ChatOptions{SessionID: test.sessionID}); !errors.Is(err, test.wantErr) {
+				t.Errorf("got %v, want %v", err, test.wantErr)
+			}
+			if len(fixture.launcher.launches) != 0 || fixture.conversations.isLocked("s1") {
+				t.Errorf("launches %+v, s1 locked %v", fixture.launcher.launches, fixture.conversations.isLocked("s1"))
+			}
+		})
+	}
+}
+
+func TestContinueResumesTheNewestFreeSession(t *testing.T) {
+	fixture := newFixture()
+	fixture.conversations.sessions = []string{"s3", "s2", "s1"}
+	fixture.conversations.locked["s3"] = true
+	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{Continue: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fixture.launcher.launches[0].ResumeSessionID != "s2" || chat.SessionID() != "s2" || fixture.conversations.isLocked("s1") {
+		t.Errorf("launch %+v, session id %q", fixture.launcher.launches[0], chat.SessionID())
+	}
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestContinueNeedsAFreeSession(t *testing.T) {
+	fixture := newFixture()
+	fixture.conversations.sessions = []string{"s1"}
+	fixture.conversations.locked["s1"] = true
+	if _, err := fixture.service.Open(context.Background(), port.ChatOptions{Continue: true}); !errors.Is(err, domain.ErrNoSessionToResume) {
+		t.Errorf("got %v, want %v", err, domain.ErrNoSessionToResume)
+	}
+	if len(fixture.launcher.launches) != 0 {
+		t.Errorf("launched %+v", fixture.launcher.launches)
+	}
+	fixture.launcher.capabilities.Resume = false
+	if _, err := fixture.service.Open(context.Background(), port.ChatOptions{Continue: true}); !errors.Is(err, domain.ErrCannotResume) {
+		t.Errorf("without resume: got %v, want %v", err, domain.ErrCannotResume)
+	}
+}
+
+func TestNewSessionByDefault(t *testing.T) {
+	fixture := newFixture()
+	fixture.conversations.sessions = []string{"s1"}
+	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fixture.launcher.launches[0].ResumeSessionID != "" || fixture.conversations.isLocked("s1") || chat.SessionID() != "" {
+		t.Errorf("launch %+v, session id %q", fixture.launcher.launches[0], chat.SessionID())
+	}
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgentWithoutResumeOnlyStartsFresh(t *testing.T) {
 	fixture := newFixture()
 	fixture.launcher.capabilities.Resume = false
 	fixture.conversations.sessions = []string{"s1"}
+	if _, err := fixture.service.Open(context.Background(), port.ChatOptions{SessionID: "s1"}); !errors.Is(err, domain.ErrCannotResume) {
+		t.Errorf("resuming: got %v, want %v", err, domain.ErrCannotResume)
+	}
 	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -1182,7 +1266,7 @@ func TestResumedSessionTurnRunsToTheNewTurn(t *testing.T) {
 		domain.TurnRecorded{Turn: domain.Turn{Index: 3, Before: domain.SnapshotSet{"api": "api-old", "web": "web-old"}}},
 	}
 	ctx := context.Background()
-	chat, err := fixture.service.Open(ctx, port.ChatOptions{})
+	chat, err := fixture.service.Open(ctx, port.ChatOptions{SessionID: "s1"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,8 +8,12 @@ import (
 )
 
 type ChatOptions struct {
-	// New starts a fresh session instead of resuming the latest free one.
-	New bool
+	// SessionID resumes that session, or the only one whose ID starts with
+	// it; empty starts a new session.
+	SessionID string
+	// Continue resumes the most recently used session no other process
+	// holds; it ignores SessionID.
+	Continue bool
 	// Yolo runs every tool without asking.
 	Yolo bool
 	// AgentArgs go to the agent's command line.
@@ -61,12 +65,17 @@ type DiffTarget struct {
 // Chat talks to the workspace's agent and keeps the session's log.
 type Chat interface {
 	Open(ctx context.Context, options ChatOptions) (ChatSession, error)
+	// Sessions lists the workspace's logged sessions, most recently used first.
+	Sessions() ([]domain.SessionSummary, error)
 }
 
 type ChatSession interface {
 	Workspace() domain.Workspace
 	// Capabilities are the agent's.
 	Capabilities() domain.AgentCapabilities
+	// SessionID is the session the chat is logged under; a new session has
+	// none until the agent reports it.
+	SessionID() string
 	// History is the log of earlier runs of a resumed session.
 	History() []domain.ChatEntry
 	// Updates ends with domain.AgentStopped and is then closed.

@@ -118,7 +118,7 @@ func runCmd(t *testing.T, chatModel model, cmd tea.Cmd) model {
 		switch msg := next().(type) {
 		case tea.BatchMsg:
 			pending = append(pending, msg...)
-		case diffLoadedMsg, hostViewMsg, modelsLoadedMsg, modelSetMsg:
+		case diffLoadedMsg, hostViewMsg, modelsLoadedMsg, modelSetMsg, sessionsLoadedMsg:
 			updated, followUp := chatModel.Update(msg)
 			chatModel = updated.(model)
 			if _, isHostView := msg.(hostViewMsg); !isHostView {
