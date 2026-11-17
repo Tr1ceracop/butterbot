@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"maps"
 	"strings"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
@@ -28,6 +29,8 @@ func ToolKind(toolName string) domain.ToolKind {
 		return domain.ToolWebSearch
 	case "Agent", "Task":
 		return domain.ToolSubagent
+	case "AskUserQuestion":
+		return domain.ToolQuestion
 	}
 	return domain.ToolOther
 }
@@ -88,6 +91,8 @@ func DescribeTool(toolName string, input map[string]any) domain.ToolAction {
 			Background:  background,
 			OwnWorktree: text("isolation") == "worktree",
 		}
+	case "AskUserQuestion":
+		action.Question = questionCall(input)
 	}
 	if server, tool, isMCP := mcpTool(toolName); isMCP {
 		action.MCP = &domain.MCPCall{Server: server, Tool: tool}
@@ -116,4 +121,40 @@ func mcpTool(toolName string) (server, tool string, isMCP bool) {
 	}
 	server, tool, _ = strings.Cut(rest, "__")
 	return server, tool, server != ""
+}
+
+func questionCall(input map[string]any) *domain.QuestionCall {
+	rawQuestions, _ := input["questions"].([]any)
+	call := &domain.QuestionCall{}
+	for _, rawQuestion := range rawQuestions {
+		fields, _ := rawQuestion.(map[string]any)
+		question := domain.Question{}
+		question.Header, _ = fields["header"].(string)
+		question.Text, _ = fields["question"].(string)
+		question.MultiSelect, _ = fields["multiSelect"].(bool)
+		rawOptions, _ := fields["options"].([]any)
+		for _, rawOption := range rawOptions {
+			optionFields, _ := rawOption.(map[string]any)
+			option := domain.QuestionOption{}
+			option.Label, _ = optionFields["label"].(string)
+			option.Description, _ = optionFields["description"].(string)
+			question.Options = append(question.Options, option)
+		}
+		call.Questions = append(call.Questions, question)
+	}
+	return call
+}
+
+// answeredInput is a question call's input with the user's answers, keyed
+// by question text; claude joins a multi-select's labels with ", ".
+func answeredInput(input map[string]any, answers [][]string) map[string]any {
+	answered := maps.Clone(input)
+	byQuestion := map[string]any{}
+	for index, question := range questionCall(input).Questions {
+		if index < len(answers) && len(answers[index]) > 0 {
+			byQuestion[question.Text] = strings.Join(answers[index], ", ")
+		}
+	}
+	answered["answers"] = byQuestion
+	return answered
 }

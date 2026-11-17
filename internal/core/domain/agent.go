@@ -189,6 +189,9 @@ type PermissionDecision struct {
 	Allow bool
 	// Reason tells the agent why it was denied.
 	Reason string
+	// Answers holds, for a question call allowed, each question's chosen
+	// option labels or the user's own text, in the questions' order.
+	Answers [][]string
 }
 
 // AgentLaunch is how the agent is started in the workspace root.

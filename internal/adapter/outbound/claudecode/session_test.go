@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"reflect"
 	"testing"
 	"time"
 
@@ -214,5 +215,38 @@ func TestSessionKillEndsTheAgentWithoutItsInputClosing(t *testing.T) {
 	}
 	if err := session.Close(); err == nil {
 		t.Error("close after kill reported no exit error")
+	}
+}
+
+// The request is as Claude Code 2.1.322 sent it; the CLI accepted the
+// answers in this shape and handed them to the model.
+func TestQuestionAnswersGoBackInTheInput(t *testing.T) {
+	process := newFakeProcess()
+	sent := make(chan map[string]any, 8)
+	go process.exitOnStdinClose(sent)
+	session := startSession(process, "")
+	ctx := context.Background()
+
+	process.emit(t, `{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","display_name":"AskUserQuestion","input":{"questions":[{"question":"Which color?","header":"Color","options":[{"label":"Red","description":"Warm"},{"label":"Blue","description":"Cold"}],"multiSelect":false},{"question":"Which fruits?","header":"Fruits","options":[{"label":"Apple","description":""},{"label":"Pear","description":""},{"label":"Plum","description":""}],"multiSelect":true}]},"tool_use_id":"t1","requires_user_interaction":true}}`)
+	request := nextEvent(t, session.Events()).(domain.PermissionRequested)
+	want := &domain.QuestionCall{Questions: []domain.Question{
+		{Header: "Color", Text: "Which color?", Options: []domain.QuestionOption{{Label: "Red", Description: "Warm"}, {Label: "Blue", Description: "Cold"}}},
+		{Header: "Fruits", Text: "Which fruits?", MultiSelect: true, Options: []domain.QuestionOption{{Label: "Apple"}, {Label: "Pear"}, {Label: "Plum"}}},
+	}}
+	if request.Action.Kind != domain.ToolQuestion || !reflect.DeepEqual(request.Action.Question, want) {
+		t.Fatalf("action %+v", request.Action)
+	}
+	decision := domain.PermissionDecision{Allow: true, Answers: [][]string{{"Blue"}, {"Apple", "Plum"}}}
+	if err := session.AnswerPermission(ctx, "q1", decision); err != nil {
+		t.Fatal(err)
+	}
+	response := nextSent(t, sent)["response"].(map[string]any)["response"].(map[string]any)
+	input := response["updatedInput"].(map[string]any)
+	wantAnswers := map[string]any{"Which color?": "Blue", "Which fruits?": "Apple, Plum"}
+	if response["behavior"] != "allow" || !reflect.DeepEqual(input["answers"], wantAnswers) || input["questions"] == nil {
+		t.Errorf("response %v", response)
+	}
+	if _, kept := request.Input["answers"]; kept {
+		t.Error("answers written into the request's own input")
 	}
 }

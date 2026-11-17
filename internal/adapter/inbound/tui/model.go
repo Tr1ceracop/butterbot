@@ -81,6 +81,7 @@ type model struct {
 	busy        bool
 	turn        int
 	permissions []domain.PermissionRequested
+	question    questionDialog
 	// runningTasks are the background tasks running now.
 	runningTasks []domain.Task
 	// awaitingTurn is set from sending a message until a turn starts or
@@ -350,6 +351,11 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		chatModel.layout(false)
 		return chatModel, cmd
 	}
+	if chatModel.question.typing && chatModel.shownQuestions() != nil && !chatModel.paneHasKeys() {
+		chatModel.handleQuestionKey(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	}
 	if keystroke == "ctrl+g" && chatModel.agent == "" && !chatModel.paneHasKeys() && !chatModel.agentsView.open {
 		return chatModel, chatModel.editPrompt()
 	}
@@ -386,6 +392,11 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if chatModel.paneHasKeys() {
 		return chatModel.handlePaneKey(msg)
+	}
+	if chatModel.shownQuestions() != nil {
+		chatModel.handleQuestionKey(msg)
+		chatModel.layout(false)
+		return chatModel, nil
 	}
 	if len(chatModel.permissions) > 0 && (keystroke == "y" || keystroke == "n") {
 		request := chatModel.permissions[0]
@@ -535,12 +546,14 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 		chatModel.rateLimits = update.Limits
 	case domain.PermissionAsked:
 		chatModel.permissions = append(chatModel.permissions, update.Request)
+		chatModel.syncQuestion()
 	case domain.ChatWarning:
 		chatModel.transcript.warn(update.Text)
 	case domain.AgentStopped:
 		chatModel.stopped, chatModel.stopErr = true, update.Err
 		chatModel.busy = false
 		chatModel.permissions = nil
+		chatModel.question = questionDialog{}
 		chatModel.runningTasks = nil
 		chatModel.awaitingTurn = false
 		chatModel.pending = nil
@@ -767,6 +780,8 @@ func (chatModel model) state() string {
 	switch {
 	case chatModel.stopped:
 		return "stopped"
+	case chatModel.shownQuestions() != nil:
+		return "waiting for an answer"
 	case len(chatModel.permissions) > 0:
 		return "waiting for permission"
 	case chatModel.busy:
@@ -815,6 +830,8 @@ func (chatModel model) statusView() string {
 		keys = chatModel.paneKeys()
 	case chatModel.stopped:
 		keys = []string{":q quit"}
+	case chatModel.shownQuestions() != nil:
+		keys = []string{chatModel.questionHint(chatModel.shownQuestions().Questions[chatModel.question.index])}
 	case len(chatModel.permissions) > 0:
 		keys = []string{"y allow", "n deny"}
 		if chatModel.canInterrupt() {

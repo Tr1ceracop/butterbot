@@ -13,6 +13,7 @@ const (
 	ToolWebSearch ToolKind = "web_search"
 	ToolSubagent  ToolKind = "subagent"
 	ToolMCP       ToolKind = "mcp"
+	ToolQuestion  ToolKind = "question"
 	ToolOther     ToolKind = "other"
 )
 
@@ -29,6 +30,7 @@ type ToolAction struct {
 	Change   *ProposedChange
 	Subagent *SubagentCall
 	MCP      *MCPCall
+	Question *QuestionCall
 }
 
 // LineRange is the part of a file a read asks for; zero fields are open.
@@ -82,4 +84,23 @@ type SubagentCall struct {
 type MCPCall struct {
 	Server string
 	Tool   string
+}
+
+// QuestionCall asks the user to choose; the choices go back to the agent
+// as the permission decision's Answers.
+type QuestionCall struct {
+	Questions []Question
+}
+
+type Question struct {
+	// Header is a short label for the question.
+	Header      string
+	Text        string
+	Options     []QuestionOption
+	MultiSelect bool
+}
+
+type QuestionOption struct {
+	Label       string
+	Description string
 }

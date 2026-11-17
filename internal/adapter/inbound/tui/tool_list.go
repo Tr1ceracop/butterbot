@@ -275,6 +275,8 @@ func callArgument(call *toolCall, rootDir string) string {
 		return argument
 	case action.Web != nil:
 		return joinNonEmpty(" ", action.Web.URL, action.Web.Query)
+	case action.Question != nil && len(action.Question.Questions) > 0:
+		return firstLine(action.Question.Questions[0].Text)
 	case action.Kind == domain.ToolSubagent:
 		subagent := call.subagentCall()
 		return joinNonEmpty(" · ", subagent.AgentType, subagent.Description)

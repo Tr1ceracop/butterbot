@@ -256,6 +256,9 @@ func (session *session) AnswerPermission(ctx context.Context, requestID string, 
 	if !pending {
 		return fmt.Errorf("no open permission request %q", requestID)
 	}
+	if decision.Allow && decision.Answers != nil {
+		input = answeredInput(input, decision.Answers)
+	}
 	response := map[string]any{"behavior": "allow", "updatedInput": input}
 	if !decision.Allow {
 		reason := decision.Reason

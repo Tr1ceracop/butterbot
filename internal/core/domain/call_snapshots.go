@@ -30,7 +30,7 @@ func (conflict *StepsConflictError) Error() string {
 // ChangesFiles tells whether a tool of the kind may change the worktree.
 func (kind ToolKind) ChangesFiles() bool {
 	switch kind {
-	case ToolRead, ToolSearch, ToolFetch, ToolWebSearch:
+	case ToolRead, ToolSearch, ToolFetch, ToolWebSearch, ToolQuestion:
 		return false
 	}
 	return true
