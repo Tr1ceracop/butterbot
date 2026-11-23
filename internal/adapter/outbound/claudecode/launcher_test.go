@@ -24,6 +24,9 @@ func TestLaunchFlags(t *testing.T) {
 		{"resume with prompt and extra args",
 			domain.AgentLaunch{ResumeSessionID: "s1", SystemPrompt: "be brief", ExtraArgs: []string{"--model", "haiku"}},
 			[]string{"--permission-prompt-tool", "stdio", "--append-system-prompt", "be brief", "--resume", "s1", "--model", "haiku"}},
+		{"read-only and cheap, extra args last to override the model",
+			domain.AgentLaunch{ReadOnly: true, Cost: domain.CostCheap, ExtraArgs: []string{"--model", "sonnet"}},
+			[]string{"--permission-prompt-tool", "stdio", "--tools", "Read,Grep,Glob", "--strict-mcp-config", "--model", "haiku", "--model", "sonnet"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			if got, want := launchFlags(testCase.launch), append(slices.Clone(base), testCase.tail...); !slices.Equal(got, want) {

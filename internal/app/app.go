@@ -15,6 +15,7 @@ import (
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/localprocess"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/service/ask"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/service/chat"
 )
 
@@ -28,7 +29,17 @@ var Commit = ""
 var agentTypes = []string{"claude"}
 
 func Run(ctx context.Context) error {
-	return cli.New(openChat, listSessions, cli.Build{Version: Version, Commit: Commit}, agentTypes).ExecuteContext(ctx)
+	command := cli.New(openChat, listSessions, cli.Build{Version: Version, Commit: Commit}, agentTypes)
+	command.AddCommand(cli.NewAskCommand(openAsk, agentTypes))
+	return command.ExecuteContext(ctx)
+}
+
+func openAsk(settings cli.Settings) (port.Ask, error) {
+	launcher, err := newLauncher(settings)
+	if err != nil {
+		return nil, err
+	}
+	return ask.New(launcher), nil
 }
 
 // ExitCode passes on the exit status of a process butterbot ran.

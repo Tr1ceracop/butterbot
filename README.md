@@ -50,6 +50,7 @@ into `develop` (no cherry-picks).
 ```
 butterbot [--dir DIR] [--state DIR] [-s [ID] | -c] [--yolo] [--agent-type claude] [-- claude args…]
 butterbot [flags] --agent -- agent command…
+butterbot ask [--dir DIR] [--read-only | --yolo] [--cost default|cheap] [PROMPT] [-- agent args…]
 butterbot completion bash|zsh|fish
 ```
 
@@ -79,6 +80,25 @@ out, `--permission-prompt-tool stdio` or `--dangerously-skip-permissions`,
 cycles through the workspace's sessions, newest first, described by when they
 were used, their turns and first message. The nix package installs the
 scripts; elsewhere, e.g. `source <(butterbot completion zsh)` in `~/.zshrc`.
+
+### One-shot: `butterbot ask`
+
+`butterbot ask` sends one prompt (the argument, else stdin) to the agent in
+`--dir` (default: the working directory), prints its final reply to stdout and
+exits; no TUI, no session saved, no terminal needed. Nobody answers permission
+prompts, so each one is denied unless `--yolo`. Scripts call it the same way,
+whichever agent `--agent-type` picks:
+
+| Flag | Does |
+|------|------|
+| `--read-only` | only tools that read the directory (claude: `--tools Read,Grep,Glob --strict-mcp-config`) |
+| `--cost cheap` | a cheap model (claude: `--model haiku`); args after `--` still override it |
+
+`--agent-type`, `--agent` and `--agent-kill` work as for the chat.
+
+```bash
+butterbot ask --read-only --cost cheap "What does this repo do?"
+```
 
 ## How it works
 

@@ -202,6 +202,10 @@ type AgentLaunch struct {
 	SkipPermissions bool
 	// SystemPrompt is added to the agent's own.
 	SystemPrompt string
+	// ReadOnly limits the agent to tools that read the workspace.
+	ReadOnly bool
+	// Cost picks the agent's model by price; the agent's adapter maps it to a model.
+	Cost Cost
 	// ExtraArgs go to the agent's command line as they are.
 	ExtraArgs []string
 }
@@ -221,3 +225,14 @@ type AgentCapabilities struct {
 	// while it runs.
 	ModelChoice bool
 }
+
+// Cost is a price tier, so callers can pick a model without naming one of
+// a particular agent.
+type Cost string
+
+const (
+	CostDefault Cost = ""
+	CostCheap   Cost = "cheap"
+)
+
+var Costs = []Cost{CostDefault, CostCheap}

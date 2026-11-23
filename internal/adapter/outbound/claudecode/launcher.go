@@ -3,6 +3,7 @@ package claudecode
 import (
 	"context"
 	"slices"
+	"strings"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
@@ -10,6 +11,10 @@ import (
 
 // DefaultCommand runs Claude Code from PATH.
 var DefaultCommand = []string{"claude"}
+
+var readOnlyTools = []string{"Read", "Grep", "Glob"}
+
+var costModels = map[domain.Cost]string{domain.CostCheap: "haiku"}
 
 // Launcher runs an agent command that speaks Claude Code's stream-json,
 // e.g. claude itself or a wrapper running it in a container.
@@ -68,6 +73,13 @@ func launchFlags(launch domain.AgentLaunch) []string {
 	}
 	if launch.ResumeSessionID != "" {
 		flags = append(flags, "--resume", launch.ResumeSessionID)
+	}
+	if launch.ReadOnly {
+		// --strict-mcp-config without --mcp-config drops every MCP server, whose tools may write.
+		flags = append(flags, "--tools", strings.Join(readOnlyTools, ","), "--strict-mcp-config")
+	}
+	if model, ok := costModels[launch.Cost]; ok {
+		flags = append(flags, "--model", model)
 	}
 	return append(flags, launch.ExtraArgs...)
 }
