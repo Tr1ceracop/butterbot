@@ -224,8 +224,12 @@ butterbot starts in **normal** mode, like vim. The status bar shows the mode.
 | `:agent <name>` | show an agent's view; `main` for the main agent |
 | `:tooluse` / `:changes` | open the pane on Tools / Changes |
 | `:usage` | context size per agent, session totals, rate limits |
+| `:models` / `:model` | list the agent's models to switch to one |
+| `:model <name>` | switch the model by ID or name, matched loosely (`opus 5.5`) |
 | `:sessions` / `:session` | list the workspace's sessions to switch to one, or to a new session |
 | `:session <id>` / `:session new` | switch to a session by ID or ID prefix, or to a new one; asks first while a turn or background tasks run |
+| `:mcps` | the agent's MCP servers: state, scope, tools (`enter`); `a` signs in (OAuth), `c` reconnects, `r` refreshes |
+| `:mcps reload` | reconnect every MCP server, reading its configuration anew; servers added to the configuration need a new session |
 | `:mouse on` / `:mouse off` | mouse mode |
 | `:q` / `:quit` | quit; asks first while a turn or background tasks run |
 

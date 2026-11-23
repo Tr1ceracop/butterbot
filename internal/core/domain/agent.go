@@ -224,6 +224,8 @@ type AgentCapabilities struct {
 	// ModelChoice lists the agent's models and switches between them
 	// while it runs.
 	ModelChoice bool
+	// MCPServers lists the agent's MCP servers and their state.
+	MCPServers bool
 }
 
 // Cost is a price tier, so callers can pick a model without naming one of

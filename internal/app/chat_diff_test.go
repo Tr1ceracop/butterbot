@@ -53,6 +53,14 @@ func (agent *scriptedAgent) AnswerPermission(context.Context, string, domain.Per
 func (agent *scriptedAgent) Models(context.Context) ([]domain.AgentModel, error) { return nil, nil }
 
 func (agent *scriptedAgent) SetModel(context.Context, string) (string, error) { return "", nil }
+func (agent *scriptedAgent) MCPServers(context.Context) ([]domain.MCPServer, error) {
+	return nil, nil
+}
+func (agent *scriptedAgent) ReconnectMCPServer(context.Context, string) error { return nil }
+func (agent *scriptedAgent) SignInMCPServer(context.Context, string) (domain.MCPSignIn, error) {
+	return domain.MCPSignIn{}, nil
+}
+func (agent *scriptedAgent) FinishMCPSignIn(context.Context, string, string) error { return nil }
 
 func (agent *scriptedAgent) Close() error {
 	agent.closeOnce.Do(func() { close(agent.events) })

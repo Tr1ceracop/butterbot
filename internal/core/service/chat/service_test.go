@@ -56,6 +56,10 @@ type fakeAgent struct {
 	models              []domain.AgentModel
 	modelsSet           []string
 	setModelErr         error
+	mcpServers          []domain.MCPServer
+	reconnectErrs       map[string]error
+	reconnected         []string
+	redirects           []string
 }
 
 func newFakeAgent() *fakeAgent {
@@ -88,6 +92,34 @@ func (agent *fakeAgent) AnswerPermission(_ context.Context, requestID string, de
 }
 func (agent *fakeAgent) Models(context.Context) ([]domain.AgentModel, error) {
 	return agent.models, nil
+}
+func (agent *fakeAgent) MCPServers(context.Context) ([]domain.MCPServer, error) {
+	agent.mutex.Lock()
+	defer agent.mutex.Unlock()
+	return slices.Clone(agent.mcpServers), nil
+}
+func (agent *fakeAgent) ReconnectMCPServer(_ context.Context, name string) error {
+	agent.mutex.Lock()
+	defer agent.mutex.Unlock()
+	if err := agent.reconnectErrs[name]; err != nil {
+		return err
+	}
+	agent.reconnected = append(agent.reconnected, name)
+	for index := range agent.mcpServers {
+		if agent.mcpServers[index].Name == name {
+			agent.mcpServers[index].Status = domain.MCPConnected
+		}
+	}
+	return nil
+}
+func (agent *fakeAgent) SignInMCPServer(_ context.Context, name string) (domain.MCPSignIn, error) {
+	return domain.MCPSignIn{URL: "https://auth.example/" + name, AwaitsRedirect: true}, nil
+}
+func (agent *fakeAgent) FinishMCPSignIn(_ context.Context, name, redirectURL string) error {
+	agent.mutex.Lock()
+	defer agent.mutex.Unlock()
+	agent.redirects = append(agent.redirects, name+" "+redirectURL)
+	return nil
 }
 func (agent *fakeAgent) SetModel(_ context.Context, model string) (string, error) {
 	agent.mutex.Lock()

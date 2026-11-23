@@ -119,6 +119,11 @@ type model struct {
 	calls *callLog
 	// liveInterval is how often a diff ending now is reloaded.
 	liveInterval time.Duration
+	// mcpPollInterval is how often :mcps asks for the servers while a
+	// sign-in waits for the browser.
+	mcpPollInterval time.Duration
+	// openURL opens a sign-in page in the user's browser.
+	openURL func(url string) error
 	// diffs caches the Changes tab's loads and commented its marked lines;
 	// like changes, shared by copies and written only by Update.
 	diffs        map[diffKey]*loadedDiff
@@ -138,6 +143,7 @@ type model struct {
 	usageOpen     bool
 	modelChoice   modelChoice
 	sessionChoice sessionChoice
+	mcpView       mcpView
 	// listSessions lists the sessions :sessions offers; nil offers none.
 	listSessions func() ([]domain.SessionSummary, error)
 	// exit is what the user left for, set before quitting.
@@ -184,6 +190,8 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 		editor:           externalEditor,
 		calls:            newCallLog(),
 		liveInterval:     liveRefreshInterval,
+		openURL:          openInBrowser,
+		mcpPollInterval:  2 * time.Second,
 		diffs:            map[diffKey]*loadedDiff{},
 		commented:        map[lineMark]bool{},
 		contexts:         map[string]domain.ContextUsage{},
@@ -275,6 +283,30 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		chatModel.modelSet(msg)
 		chatModel.layout(false)
 		return chatModel, nil
+	case mcpServersLoadedMsg:
+		chatModel.mcpServersLoaded(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case mcpReconnectedMsg:
+		chatModel.mcpReconnected(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case mcpSignInStartedMsg:
+		cmd := chatModel.mcpSignInStarted(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	case mcpSignInFinishedMsg:
+		cmd := chatModel.mcpSignInFinished(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	case mcpPollMsg:
+		return chatModel, chatModel.mcpPolled(msg)
+	case tea.PasteMsg:
+		if chatModel.mcpView.open && chatModel.mcpView.signIn != nil && !chatModel.command.active {
+			chatModel.pasteMCPRedirect(msg.Content)
+			chatModel.layout(false)
+			return chatModel, nil
+		}
 	case sessionsLoadedMsg:
 		chatModel.sessionsLoaded(msg)
 		chatModel.layout(false)
@@ -394,6 +426,11 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		chatModel.layout(false)
 		return chatModel, cmd
 	}
+	if chatModel.mcpView.open && chatModel.mcpView.signIn != nil {
+		cmd := chatModel.handleMCPKey(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	}
 	if keystroke == ":" {
 		cmd := chatModel.openCommandLine()
 		chatModel.layout(false)
@@ -416,6 +453,11 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if chatModel.sessionChoice.open {
 		cmd := chatModel.handleSessionsKey(keystroke)
+		chatModel.layout(false)
+		return chatModel, cmd
+	}
+	if chatModel.mcpView.open {
+		cmd := chatModel.handleMCPKey(msg)
 		chatModel.layout(false)
 		return chatModel, cmd
 	}
@@ -720,6 +762,9 @@ func (chatModel model) bodyView() string {
 		if chatModel.sessionChoice.open {
 			chatLines = chatModel.sessionsLines(chatModel.chatWidth(), height)
 		}
+		if chatModel.mcpView.open {
+			chatLines = chatModel.mcpLines(chatModel.chatWidth(), height)
+		}
 		paneLines := chatModel.paneView(chatModel.paneWidth(), height)
 		separator := dimStyle.Render("│")
 		for index := range chatLines {
@@ -736,6 +781,8 @@ func (chatModel model) bodyView() string {
 		return strings.Join(chatModel.modelsLines(width, height), "\n")
 	case chatModel.sessionChoice.open:
 		return strings.Join(chatModel.sessionsLines(width, height), "\n")
+	case chatModel.mcpView.open:
+		return strings.Join(chatModel.mcpLines(width, height), "\n")
 	}
 	return chatModel.chatView()
 }
@@ -862,6 +909,14 @@ func (chatModel model) statusView() string {
 		keys = []string{"j/k select", "enter use", "esc back"}
 	case chatModel.sessionChoice.open:
 		keys = []string{"j/k select", "enter open", "esc back"}
+	case chatModel.mcpView.open:
+		keys = []string{"j/k select", "enter tools", "a sign in", "c reconnect", "r refresh", "esc back"}
+		if signIn := chatModel.mcpView.signIn; signIn != nil {
+			keys = []string{"enter reconnect", "esc back"}
+			if signIn.AwaitsRedirect {
+				keys = []string{"paste address", "enter submit", "esc back"}
+			}
+		}
 	case chatModel.paneHasKeys():
 		keys = chatModel.paneKeys()
 	case chatModel.stopped:

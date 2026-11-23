@@ -30,6 +30,16 @@ type AgentSession interface {
 	// SetModel switches the model for the turns that follow and returns the
 	// model the agent resolved it to.
 	SetModel(ctx context.Context, model string) (string, error)
+	// MCPServers, ReconnectMCPServer, SignInMCPServer and FinishMCPSignIn
+	// need the MCPServers capability.
+	MCPServers(ctx context.Context) ([]domain.MCPServer, error)
+	// ReconnectMCPServer reads the server's configuration anew and
+	// connects it.
+	ReconnectMCPServer(ctx context.Context, name string) error
+	SignInMCPServer(ctx context.Context, name string) (domain.MCPSignIn, error)
+	// FinishMCPSignIn hands the agent the URL the browser was redirected
+	// to, for when the redirect cannot reach the agent's local port.
+	FinishMCPSignIn(ctx context.Context, name, redirectURL string) error
 	// Close ends the agent's input and waits for it to exit, which may take
 	// until work it runs is done.
 	Close() error

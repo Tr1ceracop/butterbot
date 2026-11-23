@@ -128,6 +128,7 @@ func (chatModel *model) closeViews() {
 	chatModel.usageOpen = false
 	chatModel.modelChoice.open = false
 	chatModel.sessionChoice.open = false
+	chatModel.mcpView.open = false
 }
 
 func (chatModel *model) handleModelsKey(keystroke string) tea.Cmd {

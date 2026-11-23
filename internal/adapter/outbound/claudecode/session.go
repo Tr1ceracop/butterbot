@@ -205,6 +205,83 @@ func (session *session) SetModel(ctx context.Context, model string) (string, err
 	return changed.Model, nil
 }
 
+// MCPServers asks anew each time: servers claude still connects to are
+// "pending" and list their tools only once connected.
+func (session *session) MCPServers(ctx context.Context) ([]domain.MCPServer, error) {
+	answer, err := session.request(ctx, map[string]any{"subtype": "mcp_status"})
+	if err != nil {
+		return nil, fmt.Errorf("listing the MCP servers: %w", err)
+	}
+	var status struct {
+		MCPServers []struct {
+			Name       string `json:"name"`
+			Status     string `json:"status"`
+			Error      string `json:"error"`
+			Transport  string `json:"transport"`
+			Scope      string `json:"scope"`
+			ServerInfo struct {
+				Version string `json:"version"`
+			} `json:"serverInfo"`
+			Tools []struct {
+				Name string `json:"name"`
+			} `json:"tools"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(answer, &status); err != nil {
+		return nil, fmt.Errorf("listing the MCP servers: %w", err)
+	}
+	servers := make([]domain.MCPServer, 0, len(status.MCPServers))
+	for _, listed := range status.MCPServers {
+		server := domain.MCPServer{
+			Name:      listed.Name,
+			Status:    domain.MCPStatus(listed.Status),
+			Scope:     listed.Scope,
+			Transport: listed.Transport,
+			Version:   listed.ServerInfo.Version,
+			Error:     listed.Error,
+		}
+		for _, tool := range listed.Tools {
+			server.Tools = append(server.Tools, tool.Name)
+		}
+		servers = append(servers, server)
+	}
+	return servers, nil
+}
+
+// ReconnectMCPServer also connects a server claude has not known yet, if
+// its configuration names it.
+func (session *session) ReconnectMCPServer(ctx context.Context, name string) error {
+	_, err := session.request(ctx, map[string]any{"subtype": "mcp_reconnect", "serverName": name})
+	return err
+}
+
+// SignInMCPServer: for an OAuth server claude listens for the browser's
+// redirect on localhost; a claude.ai connector is signed in to on claude.ai,
+// which claude hears nothing of.
+func (session *session) SignInMCPServer(ctx context.Context, name string) (domain.MCPSignIn, error) {
+	answer, err := session.request(ctx, map[string]any{"subtype": "mcp_authenticate", "serverName": name})
+	if err != nil {
+		return domain.MCPSignIn{}, err
+	}
+	var started struct {
+		AuthURL            string `json:"authUrl"`
+		RequiresUserAction bool   `json:"requiresUserAction"`
+		CallbackExpected   bool   `json:"callbackExpected"`
+	}
+	if err := json.Unmarshal(answer, &started); err != nil {
+		return domain.MCPSignIn{}, fmt.Errorf("signing in: %w", err)
+	}
+	if !started.RequiresUserAction || started.AuthURL == "" {
+		return domain.MCPSignIn{}, nil
+	}
+	return domain.MCPSignIn{URL: started.AuthURL, AwaitsRedirect: started.CallbackExpected}, nil
+}
+
+func (session *session) FinishMCPSignIn(ctx context.Context, name, redirectURL string) error {
+	_, err := session.request(ctx, map[string]any{"subtype": "mcp_oauth_callback_url", "serverName": name, "callbackUrl": redirectURL})
+	return err
+}
+
 // request sends a control request and waits for claude's answer to it.
 func (session *session) request(ctx context.Context, request map[string]any) (json.RawMessage, error) {
 	requestID := session.nextRequestID()

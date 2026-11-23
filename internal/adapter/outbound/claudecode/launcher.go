@@ -37,7 +37,7 @@ func NewLauncher(spawner port.ProcessSpawner, command, killCommand []string) *La
 }
 
 func (launcher *Launcher) Capabilities() domain.AgentCapabilities {
-	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: true, MidTurnMessages: true, ModelChoice: true}
+	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: true, MidTurnMessages: true, ModelChoice: true, MCPServers: true}
 }
 
 func (launcher *Launcher) Launch(ctx context.Context, workspaceRoot string, launch domain.AgentLaunch) (port.AgentSession, error) {

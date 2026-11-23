@@ -96,6 +96,21 @@ type ChatSession interface {
 	// it or as the agent knows it, and publishes domain.ModelChanged. It
 	// waits on the agent: keep it off the UI loop.
 	SetModel(ctx context.Context, model string) (domain.AgentModel, error)
+	// MCPServers lists the agent's MCP servers in the agent's order; empty
+	// without the MCPServers capability. It waits on the agent: keep it off
+	// the UI loop.
+	MCPServers(ctx context.Context) ([]domain.MCPServer, error)
+	// ReconnectMCPServer reads the server's configuration anew and connects
+	// it. Like the other MCP calls it waits on the agent.
+	ReconnectMCPServer(ctx context.Context, name string) error
+	// ReloadMCPServers reconnects every server not disabled and lists them
+	// anew. Servers added to the configuration since the agent started are
+	// not among them.
+	ReloadMCPServers(ctx context.Context) ([]domain.MCPServer, error)
+	// SignInMCPServer starts an OAuth sign-in to the server.
+	SignInMCPServer(ctx context.Context, name string) (domain.MCPSignIn, error)
+	// FinishMCPSignIn hands the agent the URL the browser was redirected to.
+	FinishMCPSignIn(ctx context.Context, name, redirectURL string) error
 	// Turns lists the session's recorded turns, history included.
 	Turns() []domain.Turn
 	// RunningTurn is the index of the turn under way, 0 when none is.

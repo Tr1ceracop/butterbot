@@ -243,6 +243,61 @@ func (session *session) Models(ctx context.Context) ([]domain.AgentModel, error)
 	return session.agent.Models(ctx)
 }
 
+func (session *session) MCPServers(ctx context.Context) ([]domain.MCPServer, error) {
+	if !session.capabilities.MCPServers {
+		return nil, nil
+	}
+	return session.agent.MCPServers(ctx)
+}
+
+var errNoMCPServers = errors.New("the agent cannot manage MCP servers")
+
+func (session *session) ReconnectMCPServer(ctx context.Context, name string) error {
+	if !session.capabilities.MCPServers {
+		return errNoMCPServers
+	}
+	return session.agent.ReconnectMCPServer(ctx, name)
+}
+
+func (session *session) ReloadMCPServers(ctx context.Context) ([]domain.MCPServer, error) {
+	if !session.capabilities.MCPServers {
+		return nil, errNoMCPServers
+	}
+	servers, err := session.agent.MCPServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	failures := make([]error, len(servers))
+	var reconnects sync.WaitGroup
+	for index, server := range servers {
+		if server.Status == domain.MCPDisabled {
+			continue
+		}
+		reconnects.Go(func() {
+			if err := session.agent.ReconnectMCPServer(ctx, server.Name); err != nil {
+				failures[index] = fmt.Errorf("%s: %w", server.Name, err)
+			}
+		})
+	}
+	reconnects.Wait()
+	reloaded, err := session.agent.MCPServers(ctx)
+	return reloaded, errors.Join(append(failures, err)...)
+}
+
+func (session *session) SignInMCPServer(ctx context.Context, name string) (domain.MCPSignIn, error) {
+	if !session.capabilities.MCPServers {
+		return domain.MCPSignIn{}, errNoMCPServers
+	}
+	return session.agent.SignInMCPServer(ctx, name)
+}
+
+func (session *session) FinishMCPSignIn(ctx context.Context, name, redirectURL string) error {
+	if !session.capabilities.MCPServers {
+		return errNoMCPServers
+	}
+	return session.agent.FinishMCPSignIn(ctx, name, redirectURL)
+}
+
 // SetModel passes a name it finds no model for on as it is: the agent may
 // know models it does not list.
 func (session *session) SetModel(ctx context.Context, name string) (domain.AgentModel, error) {

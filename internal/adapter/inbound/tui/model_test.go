@@ -46,6 +46,13 @@ type fakeChat struct {
 	models        []domain.AgentModel
 	modelsLoads   int
 	modelsSet     []string
+	mcpServers    []domain.MCPServer
+	mcpLoads      int
+	reconnected   []string
+	reloads       int
+	signIns       []string
+	signIn        domain.MCPSignIn
+	redirects     []string
 	sessionID     string
 }
 
@@ -55,12 +62,50 @@ func (chat *fakeChat) RenderChange(_ context.Context, change domain.FileChange) 
 }
 
 func (chat *fakeChat) Capabilities() domain.AgentCapabilities {
-	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: !chat.cannotInterrupt, ModelChoice: true}
+	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: !chat.cannotInterrupt, ModelChoice: true, MCPServers: true}
 }
 
 func (chat *fakeChat) Models(context.Context) ([]domain.AgentModel, error) {
 	chat.modelsLoads++
 	return chat.models, nil
+}
+
+func (chat *fakeChat) MCPServers(context.Context) ([]domain.MCPServer, error) {
+	chat.mcpLoads++
+	return chat.mcpServers, nil
+}
+
+func (chat *fakeChat) ReconnectMCPServer(_ context.Context, name string) error {
+	chat.reconnected = append(chat.reconnected, name)
+	chat.connect(name)
+	return nil
+}
+
+func (chat *fakeChat) ReloadMCPServers(context.Context) ([]domain.MCPServer, error) {
+	chat.reloads++
+	for _, server := range chat.mcpServers {
+		chat.connect(server.Name)
+	}
+	return chat.mcpServers, nil
+}
+
+func (chat *fakeChat) connect(name string) {
+	for index := range chat.mcpServers {
+		if chat.mcpServers[index].Name == name {
+			chat.mcpServers[index].Status = domain.MCPConnected
+		}
+	}
+}
+
+func (chat *fakeChat) SignInMCPServer(_ context.Context, name string) (domain.MCPSignIn, error) {
+	chat.signIns = append(chat.signIns, name)
+	return chat.signIn, nil
+}
+
+func (chat *fakeChat) FinishMCPSignIn(_ context.Context, name, redirectURL string) error {
+	chat.redirects = append(chat.redirects, name+" "+redirectURL)
+	chat.connect(name)
+	return nil
 }
 
 func (chat *fakeChat) SetModel(_ context.Context, name string) (domain.AgentModel, error) {
@@ -96,6 +141,7 @@ func newTestModel(chat *fakeChat) model {
 	chatModel := newModel(context.Background(), chat, Options{Name: "work", Branch: "main", RootDir: "/work"})
 	// runCmd runs every command it gets, ticks included: they must not wait.
 	chatModel.liveInterval = 0
+	chatModel.mcpPollInterval = 0
 	updated, _ := chatModel.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
 	return updated.(model)
 }
