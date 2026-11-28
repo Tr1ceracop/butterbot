@@ -22,11 +22,15 @@
         vendorHash = "sha256-qQJGAPNDX9sUK8wSW0lidZDLHs0tFGu7q8MAtO+6AlY=";
         nativeCheckInputs = [pkgs.git];
         nativeBuildInputs = [pkgs.installShellFiles];
-        postInstall = pkgs.lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
-          installShellCompletion --cmd butterbot \
-            --bash <($out/bin/butterbot completion bash) \
-            --zsh <($out/bin/butterbot completion zsh) \
-            --fish <($out/bin/butterbot completion fish)
+        postInstall = ''
+          ln -s butterbot $out/bin/bb
+        '' + pkgs.lib.optionalString (pkgs.stdenv.buildPlatform.canExecute pkgs.stdenv.hostPlatform) ''
+          $out/bin/butterbot completion bash | sed 's/-F __start_butterbot butterbot$/& bb/' > butterbot.bash
+          $out/bin/butterbot completion zsh | sed '1,2s/ butterbot$/& bb/' > butterbot.zsh
+          $out/bin/butterbot completion fish > butterbot.fish
+          sed 's/^complete -c butterbot /complete -c bb /' butterbot.fish > bb.fish
+          installShellCompletion --cmd butterbot butterbot.{bash,zsh,fish}
+          installShellCompletion --cmd bb butterbot.bash bb.fish
         '';
         meta.mainProgram = "butterbot";
       };
