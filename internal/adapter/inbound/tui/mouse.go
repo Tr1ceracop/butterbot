@@ -16,7 +16,6 @@ const (
 	inputArea
 	paneArea
 	fullDetailArea
-	agentsArea
 )
 
 // pointer is a screen cell resolved to the part drawn there; column and
@@ -54,8 +53,6 @@ func (chatModel model) pointerAt(column, row int) pointer {
 
 func (chatModel model) chatPointer(column, bodyRow int) pointer {
 	switch {
-	case chatModel.agentsView.open:
-		return pointer{area: agentsArea, column: column, row: bodyRow}
 	case chatModel.usageOpen, chatModel.modelChoice.open, chatModel.sessionChoice.open, chatModel.mcpView.open:
 		return pointer{}
 	case bodyRow < chatModel.viewport.Height():
@@ -94,6 +91,9 @@ func (chatModel model) paneRegionAt(row int) (paneRegion, int) {
 	if row == 0 {
 		return tabBarRegion, 0
 	}
+	if chatModel.pane.tab == agentsTab {
+		return listRegion, row - 1
+	}
 	var rowCount int
 	paneHeight := chatModel.bodyHeight()
 	if chatModel.pane.tab == toolsTab {
@@ -130,9 +130,6 @@ func (chatModel *model) click(column, row int) {
 	chatModel.notice = ""
 	target := chatModel.pointerAt(column, row)
 	switch target.area {
-	case agentsArea:
-		chatModel.clickAgentRow(target.row)
-		chatModel.layout(false)
 	case transcriptArea:
 		chatModel.clickItem(chatModel.itemAt(target.row))
 	case inputArea:
@@ -194,7 +191,9 @@ func (chatModel *model) clickPane(column, row int) {
 	case tabBarRegion:
 		chatModel.clickTab(column)
 	case listRegion:
-		if chatModel.pane.tab == toolsTab {
+		if chatModel.pane.tab == agentsTab {
+			chatModel.clickAgentRow(regionRow)
+		} else if chatModel.pane.tab == toolsTab {
 			chatModel.clickToolRow(regionRow)
 		} else if !chatModel.diffPane.review.active() {
 			chatModel.clickFileRow(regionRow)
@@ -206,15 +205,17 @@ func (chatModel *model) clickPane(column, row int) {
 	}
 }
 
-// clickTab follows tabBar's labels: "Tools" and "Changes", each with a
-// cell of decoration on both sides, and a space between.
+// clickTab follows tabBar's labels, each with a cell of decoration on
+// both sides, and a space between.
 func (chatModel *model) clickTab(column int) {
-	const toolsLabelWidth, changesLabelWidth = len("[Tools]"), len("[Changes]")
-	switch {
-	case column < toolsLabelWidth:
-		chatModel.pane.tab = toolsTab
-	case column > toolsLabelWidth && column <= toolsLabelWidth+changesLabelWidth:
-		chatModel.pane.tab = changesTab
+	start := 0
+	for _, tab := range chatModel.visibleTabs() {
+		end := start + len(tabLabels[tab]) + 2
+		if column >= start && column < end {
+			chatModel.pane.tab = tab
+			return
+		}
+		start = end + 1
 	}
 }
 
@@ -289,6 +290,8 @@ func (chatModel *model) wheel(column, row int, button tea.MouseButton) {
 func (chatModel *model) wheelPane(row, delta int) {
 	region, _ := chatModel.paneRegionAt(row)
 	switch {
+	case region == listRegion && chatModel.pane.tab == agentsTab:
+		chatModel.stepAgent(delta)
 	case region == listRegion && chatModel.pane.tab == toolsTab:
 		rows, index := chatModel.selection()
 		chatModel.pane.selectedID = rows[stepRow(rows, index, delta)].call.called.ID

@@ -133,7 +133,6 @@ type model struct {
 	agent string
 	// agentOffsets keeps each view's scroll position while another shows.
 	agentOffsets map[string]int
-	agentsView   agentsView
 	agentFilter  agentFilter
 	// contexts holds each agent's context usage by agent, like agent;
 	// shared by copies like changes.
@@ -377,7 +376,7 @@ func (chatModel *model) startSpinner() tea.Cmd {
 }
 
 // handleKey routes a key by mode: the quit question, the command line,
-// the editor in insert mode, the :agents list, the pane, then normal mode.
+// the editor in insert mode, the pane, then normal mode.
 func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	keystroke := msg.String()
 	chatModel.notice = ""
@@ -412,7 +411,7 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		chatModel.layout(false)
 		return chatModel, nil
 	}
-	if keystroke == "ctrl+g" && chatModel.agent == "" && !chatModel.paneHasKeys() && !chatModel.agentsView.open {
+	if keystroke == "ctrl+g" && chatModel.agent == "" && !chatModel.paneHasKeys() {
 		return chatModel, chatModel.editPrompt()
 	}
 	if chatModel.inserting {
@@ -435,11 +434,6 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		cmd := chatModel.openCommandLine()
 		chatModel.layout(false)
 		return chatModel, cmd
-	}
-	if chatModel.agentsView.open {
-		chatModel.handleAgentsListKey(keystroke)
-		chatModel.layout(false)
-		return chatModel, nil
 	}
 	if chatModel.usageOpen {
 		chatModel.handleUsageKey(keystroke)
@@ -750,9 +744,6 @@ func (chatModel model) bodyView() string {
 		return strings.Join(fitBlock(chatModel.detailWindow(call, width, height), width, height), "\n")
 	case chatModel.split():
 		chatLines := fitBlock(strings.Split(chatModel.chatView(), "\n"), chatModel.chatWidth(), height)
-		if chatModel.agentsView.open {
-			chatLines = chatModel.agentsListLines(chatModel.chatWidth(), height)
-		}
 		if chatModel.usageOpen {
 			chatLines = chatModel.usageLines(chatModel.chatWidth(), height)
 		}
@@ -773,8 +764,6 @@ func (chatModel model) bodyView() string {
 		return strings.Join(chatLines, "\n")
 	case chatModel.paneHasKeys():
 		return strings.Join(chatModel.paneView(width, height), "\n")
-	case chatModel.agentsView.open:
-		return strings.Join(chatModel.agentsListLines(width, height), "\n")
 	case chatModel.usageOpen:
 		return strings.Join(chatModel.usageLines(width, height), "\n")
 	case chatModel.modelChoice.open:
@@ -898,11 +887,6 @@ func (chatModel model) statusView() string {
 		keys = []string{"tab complete", "enter run", "esc cancel"}
 	case chatModel.inserting && !chatModel.diffPane.review.composing:
 		keys = []string{"esc normal mode", "enter newline", "ctrl+g editor"}
-	case chatModel.agentsView.open:
-		keys = []string{"j/k select", "enter open", "x remove inactive", "a all", "esc back"}
-		if chatModel.agentFilter.showAll {
-			keys[3] = "a active"
-		}
 	case chatModel.usageOpen:
 		keys = []string{"esc back"}
 	case chatModel.modelChoice.open:
@@ -989,8 +973,15 @@ func (chatModel model) quitQuestion() string {
 }
 
 func (chatModel model) paneKeys() []string {
-	if chatModel.pane.tab == changesTab {
+	switch chatModel.pane.tab {
+	case changesTab:
 		return chatModel.changesKeys()
+	case agentsTab:
+		showAll := "a all"
+		if chatModel.agentFilter.showAll {
+			showAll = "a active"
+		}
+		return []string{"j/k switch agent", "enter/esc close", "x remove inactive", showAll, chatModel.nextTabHint(), "shift+tab input"}
 	}
 	call := chatModel.selectedCall()
 	if chatModel.pane.fullscreen {
@@ -1028,7 +1019,7 @@ func (chatModel model) paneKeys() []string {
 			keys = append(keys, "y copy")
 		}
 	}
-	return append(keys, "pgup/pgdown detail", "tab changes", "shift+tab input", "esc close")
+	return append(keys, "pgup/pgdown detail", chatModel.nextTabHint(), "shift+tab input", "esc close")
 }
 
 // interruptible tells whether esc has something to stop: a turn, one about

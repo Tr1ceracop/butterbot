@@ -881,7 +881,7 @@ func (chatModel model) changesKeys() []string {
 	case chatModel.agent != "" && chatModel.diffPane.linesFocused:
 		return []string{"j/k line", "v select", "c comment", "e edit", "pgup/pgdown scroll", "esc files"}
 	case chatModel.agent != "":
-		return []string{"j/k file", "enter lines", "e edit", "tab tools", "esc close"}
+		return []string{"j/k file", "enter lines", "e edit", chatModel.nextTabHint(), "esc close"}
 	case chatModel.diffPane.linesFocused:
 		return []string{"j/k line", "v select", "c comment", "e edit", "pgup/pgdown scroll", "D host view", "S side by side", "esc files"}
 	}
@@ -894,7 +894,7 @@ func (chatModel model) changesKeys() []string {
 	case port.ScopeAgent:
 		keys = append(keys, "[/] agent")
 	}
-	return append(keys, "e edit", "D host view", "S side by side", "r reload", "tab tools", "esc close")
+	return append(keys, "e edit", "D host view", "S side by side", "r reload", chatModel.nextTabHint(), "esc close")
 }
 
 // changesLines is the tab below its tab bar, height lines of width cells.

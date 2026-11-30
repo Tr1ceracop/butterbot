@@ -95,7 +95,7 @@ func TestDOnAToolCallOpensItsChanges(t *testing.T) {
 	}
 	assertContains(t, plainView(chatModel), "  M x.go")
 
-	chatModel = pressAndRun(t, chatModel, tabKey)
+	chatModel = pressAndRun(t, chatModel, command("tooluse"))
 	chatModel.pane.selectedID = "r1"
 	chatModel = pressAndRun(t, chatModel, letter('d'))
 	if chatModel.pane.tab != toolsTab || !strings.Contains(chatModel.notice, "no snapshots") {
@@ -128,7 +128,7 @@ func TestToolCallScopeStepsThroughChangingCalls(t *testing.T) {
 	if want := "[e2 e3 a1 e1]"; fmt.Sprint(visited) != want {
 		t.Errorf("visited %v, want %v", visited, want)
 	}
-	chatModel = pressAndRun(t, chatModel, tabKey, letter('s'), tabKey, letter(']'))
+	chatModel = pressAndRun(t, chatModel, tabKey, tabKey, letter('s'), tabKey, letter(']'))
 	if chatModel.diffPane.scope.toolUseID != "a1" {
 		t.Fatalf("] from e1 went to %s", chatModel.diffPane.scope.toolUseID)
 	}

@@ -170,10 +170,13 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
   input (Bash command, Edit/Write as a diff; `y`/`n`).
 - **Tool groups:** consecutive tool calls form one `⚙` line. Marks: `✗` failed,
   `⊘` denied, `■` interrupted. A subagent's own calls stay out of the chat.
-- **Agents:** `:agents` lists the main agent and the active subagents (and
+- **Agents:** while there are subagents, the right pane has an **Agents** tab
+  (`:agents` opens it). It lists the main agent and the active subagents (and
   the one shown), nested under the one that started it, with status, run time
-  and calls; `enter` opens one. `a` toggles between active and all agents; `x`
-  removes an inactive agent from the list until it runs again.
+  and calls. The highlight is the agent shown: moving it switches agents;
+  `enter` or `esc` closes the pane on that agent. `a` toggles between active
+  and all agents; `x` removes an inactive agent from the list until it runs
+  again.
   `:agent <name>` opens one directly (`:agent main` goes back). An agent's
   view shows its replies, calls and report in the chat, its calls in Tools,
   and in Changes its own changes from the snapshots of its calls, marked when
@@ -190,7 +193,7 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
 - **Usage:** the header shows the shown agent's context, e.g. `12% 24k/200k`
   (green below 20%, yellow to 50%, red above; only the tokens until the
   first turn ends, as Claude Code reports the window size with it);
-  `:agents` lists every agent's.
+  the Agents tab lists every agent's.
   `:usage` shows each agent's context, the session's turns, cost and
   duration, and the five-hour and seven-day rate limits.
 - **Right pane:** hidden by default. **Tools** lists every call by turn, with the
@@ -198,6 +201,7 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
   subagent's calls and report). **Changes** lists changed files by repo with the
   selected file's diff below, for the branch (default), one turn
   (`turn 3 of 5`, `(live)` for the latest), one tool call, or one agent.
+  **Agents** (only with subagents) lists the agents, see above.
 
 To review: `:changes`, move into the diff, `v` to start a selection, `j`/`k`
 to extend it, `c` to comment (the editor opens in insert mode), `esc` then
@@ -220,7 +224,7 @@ butterbot starts in **normal** mode, like vim. The status bar shows the mode.
 
 | Command | |
 |---------|---|
-| `:agents` | list the agents |
+| `:agents` | open the pane on Agents |
 | `:agent <name>` | show an agent's view; `main` for the main agent |
 | `:tooluse` / `:changes` | open the pane on Tools / Changes |
 | `:usage` | context size per agent, session totals, rate limits |
@@ -237,10 +241,10 @@ butterbot starts in **normal** mode, like vim. The status bar shows the mode.
 
 | Key | Input focused (normal mode) | Pane focused |
 |-----|---------------|--------------|
-| `enter` | send | Tools: detail full screen, or open a subagent's view; Changes: into the diff |
+| `enter` | send | Tools: detail full screen, or open a subagent's view; Changes: into the diff; Agents: close the pane |
 | `esc` | — (insert mode: back to normal) | one step back, then close the pane |
 | `ctrl+c` | interrupt the turn and background tasks; else clear the input | same |
-| `tab` | focus the pane, if open | switch tab |
+| `tab` | focus the pane, if open | next tab |
 | `shift+tab` | — | focus the input (the pane stays open) |
 | `pgup` / `pgdown` | scroll the chat | scroll the detail / diff |
 | `ctrl+home` / `ctrl+end` | chat top / newest | — |
@@ -250,6 +254,9 @@ Tools tab: `j`/`k` select a call, `l`/`h` expand / collapse a subagent, `y`
 copies a Bash command (OSC 52), `d` shows the call's changes, `f` lists only
 calls that changed files, `s` mixes in subagents' calls (coloured, labelled
 with the agent).
+
+Agents tab: `j`/`k`, `g`/`G` switch to another agent, `a` all / active
+agents, `x` remove an inactive agent, `enter`/`esc` close the pane.
 
 Changes tab:
 
@@ -269,6 +276,5 @@ Changes tab:
 does the same side by side (delta only).
 
 Mouse mode is on by default: clicks on a `⚙` or turn line open the pane there,
-clicks in the pane select tabs, calls, files and lines, clicks in `:agents`
-open an agent, a click on a subagent's header leads back, and the wheel
+clicks in the pane select tabs, calls, files, lines and agents, a click on a subagent's header leads back, and the wheel
 scrolls. `:mouse off` turns it off, so the terminal's text selection works.

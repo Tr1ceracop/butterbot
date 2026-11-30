@@ -120,7 +120,9 @@ func TestFocusKeys(t *testing.T) {
 	if chatModel.pane.tab != changesTab || !strings.Contains(plainView(chatModel), "[Changes]") {
 		t.Errorf("tab does not switch tabs: %+v", chatModel.pane)
 	}
-	chatModel, _ = press(t, chatModel, tabKey)
+	for range len(chatModel.visibleTabs()) - 1 {
+		chatModel, _ = press(t, chatModel, tabKey)
+	}
 	if chatModel.pane.tab != toolsTab {
 		t.Error("tab does not switch back")
 	}

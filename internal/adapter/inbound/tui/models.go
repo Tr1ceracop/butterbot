@@ -124,7 +124,6 @@ func (chatModel *model) openModels() tea.Cmd {
 
 // closeViews closes the views shown instead of the chat.
 func (chatModel *model) closeViews() {
-	chatModel.agentsView = agentsView{}
 	chatModel.usageOpen = false
 	chatModel.modelChoice.open = false
 	chatModel.sessionChoice.open = false

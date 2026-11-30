@@ -81,13 +81,17 @@ func TestAgentsCommandListsAgentsToOpen(t *testing.T) {
 	}
 	chatModel, _ = press(t, chatModel, command("agents"))
 	view := plainView(chatModel)
-	assertContains(t, view, "Agents", "▸ ● main", "find-callers", "Explore: find callers", "    ◌ write-tests")
+	assertContains(t, view, "[Agents]", "▸ ● main", "find-callers", "Explore: find callers", "    ◌ write-tests")
 	if strings.Contains(view, "main says hi") {
 		t.Errorf("chat shown with the list:\n%s", view)
 	}
-	chatModel, _ = press(t, chatModel, letter('j'), enterKey)
-	if chatModel.agent != "a1" || chatModel.agentsView.open {
-		t.Fatalf("agent %q, list %+v", chatModel.agent, chatModel.agentsView)
+	chatModel, _ = press(t, chatModel, letter('j'))
+	if chatModel.agent != "a1" || !chatModel.pane.open {
+		t.Fatalf("highlight: agent %q, pane %+v", chatModel.agent, chatModel.pane)
+	}
+	chatModel, _ = press(t, chatModel, enterKey)
+	if chatModel.agent != "a1" || chatModel.pane.open {
+		t.Fatalf("enter: agent %q, pane %+v", chatModel.agent, chatModel.pane)
 	}
 	view = plainView(chatModel)
 	assertContains(t, view, "agent find-callers", "Explore: find callers", "running", "ran in turn 1", "Do find callers.", "looking around", "Searched 1 pattern")
@@ -170,6 +174,7 @@ func TestClickingAnAgentRowOpensIt(t *testing.T) {
 	if chatModel.agent != "a1" {
 		t.Fatalf("agent %q", chatModel.agent)
 	}
+	chatModel, _ = press(t, chatModel, escKey)
 	chatModel = clickOn(t, chatModel, "ran in turn 1", 0)
 	if chatModel.agent != "" {
 		t.Errorf("clicking the header does not lead back: %q", chatModel.agent)
@@ -267,17 +272,17 @@ func TestAgentsListShowsRunningAgentsUnlessAskedForAll(t *testing.T) {
 	)
 	chatModel, _ = press(t, chatModel, command("agents"))
 	view := plainView(chatModel)
-	assertContains(t, view, "Agents · active", "find-callers", "write-tests", "2 inactive not shown", "a all")
+	assertContains(t, view, "active · 2 running", "find-callers", "write-tests", "2 inactive not shown", "a all")
 	if strings.Contains(view, "plan-it") || strings.Contains(view, "look-around") {
 		t.Fatalf("finished agents listed:\n%s", view)
 	}
 
 	chatModel, _ = press(t, chatModel, letter('a'))
-	assertContains(t, plainView(chatModel), "Agents · all", "plan-it", "look-around", "a active")
+	assertContains(t, plainView(chatModel), "all · 2 running", "plan-it", "look-around", "a active")
 	chatModel, _ = press(t, chatModel, letter('G'), letter('x'))
 	view = plainView(chatModel)
-	if strings.Contains(view, "look-around") || !strings.Contains(view, "1 inactive not shown") {
-		t.Fatalf("x does not remove look-around:\n%s", view)
+	if strings.Contains(view, "look-around") || !strings.Contains(view, "1 inactive not shown") || chatModel.agent != "" {
+		t.Fatalf("x does not remove look-around and return to main (%q):\n%s", chatModel.agent, view)
 	}
 	chatModel, _ = press(t, chatModel, letter('g'), letter('x'))
 	if chatModel.notice != "the main agent stays" {
@@ -295,6 +300,71 @@ func TestAgentsListShowsRunningAgentsUnlessAskedForAll(t *testing.T) {
 	chatModel, _ = press(t, chatModel, command("agents"))
 	if !strings.Contains(lineWith(t, plainView(chatModel), "Explore: look around"), "▸") {
 		t.Errorf("the agent shown is not listed:\n%s", plainView(chatModel))
+	}
+}
+
+func TestAgentsTabSwitchesAgentsBesideTheChat(t *testing.T) {
+	chatModel := apply(resized(newTestModel(&fakeChat{}), 160, 40),
+		domain.TurnStarted{Index: 1},
+		domain.EntryAdded{Entry: domain.AgentReply{Text: "main says hi"}},
+		agentCall("a1", "Explore", "find callers", false),
+		replyBy("a1", "looking around"),
+	)
+	chatModel, _ = press(t, chatModel, command("agents"))
+	assertContains(t, plainView(chatModel), "main says hi", "[Agents]", "▸ ● main")
+	chatModel, _ = press(t, chatModel, letter('j'))
+	view := plainView(chatModel)
+	assertContains(t, view, "looking around")
+	if !strings.Contains(lineWith(t, view, "Explore: find callers  "), "▸") {
+		t.Errorf("highlight does not follow:\n%s", view)
+	}
+	if strings.Contains(view, "main says hi") {
+		t.Errorf("highlighting does not switch the chat:\n%s", view)
+	}
+	chatModel, _ = press(t, chatModel, escKey)
+	if chatModel.agent != "a1" || chatModel.pane.open {
+		t.Errorf("esc: agent %q, pane %+v", chatModel.agent, chatModel.pane)
+	}
+	chatModel = wheelAt(t, pressed(t, chatModel, command("agents")), 100, 6, tea.MouseWheelUp)
+	if chatModel.agent != "" {
+		t.Errorf("wheel up: agent %q", chatModel.agent)
+	}
+}
+
+func pressed(t *testing.T, chatModel model, keys ...tea.KeyPressMsg) model {
+	t.Helper()
+	chatModel, _ = press(t, chatModel, keys...)
+	return chatModel
+}
+
+func TestAgentsTabOnlyWithSubagents(t *testing.T) {
+	chatModel := resized(newTestModel(&fakeChat{}), 160, 40)
+	chatModel, _ = press(t, chatModel, command("agents"))
+	if chatModel.pane.open || chatModel.notice != "no subagents yet" {
+		t.Errorf(":agents without subagents: pane %+v, notice %q", chatModel.pane, chatModel.notice)
+	}
+	tab := tea.KeyPressMsg{Code: tea.KeyTab}
+	chatModel, _ = press(t, chatModel, command("tooluse"), tab)
+	if strings.Contains(plainView(chatModel), "Agents") {
+		t.Errorf("agents tab without subagents:\n%s", plainView(chatModel))
+	}
+	chatModel, _ = press(t, chatModel, tab)
+	if chatModel.pane.tab != toolsTab {
+		t.Errorf("tab from changes goes to %v", chatModel.pane.tab)
+	}
+
+	chatModel = apply(chatModel, agentCall("a1", "Explore", "find callers", false))
+	chatModel, _ = press(t, chatModel, tab, tab)
+	if chatModel.pane.tab != agentsTab || !strings.Contains(plainView(chatModel), "[Agents]") {
+		t.Errorf("tab, tab: tab %v", chatModel.pane.tab)
+	}
+	chatModel, _ = press(t, chatModel, tab)
+	if chatModel.pane.tab != toolsTab {
+		t.Errorf("tab from agents goes to %v", chatModel.pane.tab)
+	}
+	chatModel = clickOn(t, chatModel, "Agents", 80)
+	if chatModel.pane.tab != agentsTab {
+		t.Errorf("clicking the label opens %v", chatModel.pane.tab)
 	}
 }
 

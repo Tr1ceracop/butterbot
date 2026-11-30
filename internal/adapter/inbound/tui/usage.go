@@ -56,7 +56,6 @@ func (chatModel model) headerContext() string {
 }
 
 func (chatModel *model) openUsage() {
-	chatModel.agentsView = agentsView{}
 	chatModel.usageOpen = true
 	chatModel.pane.focused = false
 }

@@ -15,13 +15,7 @@ import (
 // mainAgentHandle names the main agent in :agent.
 const mainAgentHandle = "main"
 
-// agentsView is the :agents list, shown instead of the chat.
-type agentsView struct {
-	open     bool
-	selected int
-}
-
-// agentFilter decides which agents :agents lists: the active (running)
+// agentFilter decides which agents the agents tab lists: the active (running)
 // ones and the one shown, or all with showAll. hidden holds, by agent, the
 // run an inactive agent was removed in with x; running again lists it again.
 type agentFilter struct {
@@ -29,7 +23,7 @@ type agentFilter struct {
 	hidden  map[string]string
 }
 
-// agentRow is a line of the :agents list; call is nil for the main agent.
+// agentRow is a line of the agents tab; call is nil for the main agent.
 type agentRow struct {
 	agentID string
 	handle  string
@@ -150,7 +144,7 @@ func (transcript *transcript) runningAgents() int {
 	return running
 }
 
-// listedAgents are the rows :agents shows. An agent that is listed keeps
+// listedAgents are the rows the agents tab shows. An agent that is listed keeps
 // the agents above it listed, so it stays in its place in the tree.
 func (chatModel model) listedAgents() []agentRow {
 	rows := chatModel.transcript.agentRows()
@@ -182,19 +176,20 @@ func (chatModel model) hiddenCount() int {
 }
 
 // hideAgent takes an inactive agent off the list until it runs again.
-func (chatModel *model) hideAgent(row agentRow) {
+func (chatModel *model) hideAgent(row agentRow) bool {
 	switch {
 	case row.call == nil:
 		chatModel.notice = "the main agent stays"
-		return
+		return false
 	case row.call.subagentRunning():
 		chatModel.notice = "the agent is still active"
-		return
+		return false
 	}
 	if chatModel.agentFilter.hidden == nil {
 		chatModel.agentFilter.hidden = map[string]string{}
 	}
 	chatModel.agentFilter.hidden[row.agentID] = runOf(row.call)
+	return true
 }
 
 func runOf(call *toolCall) string {
@@ -204,69 +199,91 @@ func runOf(call *toolCall) string {
 	return ""
 }
 
-func (chatModel *model) openAgentsList() {
-	rows := chatModel.listedAgents()
-	selected := slices.IndexFunc(rows, func(row agentRow) bool { return row.agentID == chatModel.agent })
-	chatModel.agentsView = agentsView{open: true, selected: max(selected, 0)}
-	chatModel.pane.focused = false
+// openAgentsTab opens the pane on the agents tab; false without subagents.
+func (chatModel *model) openAgentsTab() bool {
+	if !chatModel.transcript.hasSubagents() {
+		return false
+	}
+	chatModel.openPane(agentsTab)
+	return true
 }
 
-func (chatModel *model) handleAgentsListKey(keystroke string) {
+func (transcript *transcript) hasSubagents() bool {
+	return len(transcript.agentRows()) > 1
+}
+
+// shownAgentIndex is the row of the agent shown, which the agents tab
+// highlights.
+func (chatModel model) shownAgentIndex(rows []agentRow) int {
+	return max(slices.IndexFunc(rows, func(row agentRow) bool { return row.agentID == chatModel.agent }), 0)
+}
+
+// handleAgentsTabKey moves the highlight, and with it the agent shown.
+func (chatModel *model) handleAgentsTabKey(keystroke string) bool {
 	rows := chatModel.listedAgents()
-	view := &chatModel.agentsView
+	selected := chatModel.shownAgentIndex(rows)
 	switch keystroke {
 	case "j", "down":
-		view.selected = min(view.selected+1, len(rows)-1)
+		chatModel.openAgent(rows[min(selected+1, len(rows)-1)].agentID)
 	case "k", "up":
-		view.selected = max(view.selected-1, 0)
+		chatModel.openAgent(rows[max(selected-1, 0)].agentID)
 	case "g", "home":
-		view.selected = 0
+		chatModel.openAgent(rows[0].agentID)
 	case "G", "end":
-		view.selected = len(rows) - 1
-	case "enter":
-		chatModel.openAgent(rows[min(view.selected, len(rows)-1)].agentID)
+		chatModel.openAgent(rows[len(rows)-1].agentID)
+	case "enter", "esc":
+		chatModel.pane.open, chatModel.pane.focused = false, false
 	case "x":
-		chatModel.hideAgent(rows[min(view.selected, len(rows)-1)])
+		row := rows[selected]
+		if chatModel.hideAgent(row) {
+			chatModel.openAgent(chatModel.transcript.parentAgent(row.agentID))
+		}
 	case "a":
 		chatModel.agentFilter.showAll = !chatModel.agentFilter.showAll
-	case "esc", "q":
-		chatModel.agentsView = agentsView{}
+	default:
+		return false
 	}
-	view.selected = min(view.selected, len(chatModel.listedAgents())-1)
+	return true
 }
 
-// agentsListLines draws the :agents list as height lines of width cells.
-func (chatModel model) agentsListLines(width, height int) []string {
-	margin := strings.Repeat(" ", chatMargin)
-	inner := max(width-2*chatMargin, 1)
-	lines := chatModel.agentsListContent(inner, height)
-	for index := range lines {
-		lines[index] = margin + lines[index] + margin
-	}
-	return fitBlock(lines, width, height)
-}
-
-func (chatModel model) agentsListContent(width, height int) []string {
+// stepAgent moves the agents tab's highlight by delta rows.
+func (chatModel *model) stepAgent(delta int) {
 	rows := chatModel.listedAgents()
+	selected := chatModel.shownAgentIndex(rows)
+	chatModel.openAgent(rows[max(min(selected+delta, len(rows)-1), 0)].agentID)
+}
+
+// agentsSummary is the agents tab's label in the tab bar.
+func (chatModel model) agentsSummary() string {
 	filter := "active"
 	if chatModel.agentFilter.showAll {
 		filter = "all"
 	}
-	summary := fmt.Sprintf(" · %s  %d running", filter, chatModel.transcript.runningAgents())
+	summary := fmt.Sprintf("%s · %d running", filter, chatModel.transcript.runningAgents())
 	if hidden := chatModel.hiddenCount(); hidden > 0 {
 		summary += fmt.Sprintf(" · %d inactive not shown", hidden)
 	}
-	lines := []string{lipgloss.NewStyle().Bold(true).Render("Agents") + dimStyle.Render(summary), ""}
-	listHeight := max(height-len(lines), 1)
-	offset := max(chatModel.agentsView.selected-listHeight+1, 0)
-	for index := offset; index < min(len(rows), offset+listHeight); index++ {
-		lines = append(lines, chatModel.agentRowLine(rows[index], width, index == chatModel.agentsView.selected))
+	return summary
+}
+
+// agentsListOffset is the first row the agents tab shows in height lines.
+func agentsListOffset(selected, height int) int {
+	return max(selected-height+1, 0)
+}
+
+// agentsTabLines is the agents tab below its tab bar.
+func (chatModel model) agentsTabLines(width, height int) []string {
+	rows := chatModel.listedAgents()
+	if !chatModel.transcript.hasSubagents() {
+		return fitBlock([]string{dimStyle.Render("No subagents.")}, width, height)
+	}
+	selected := chatModel.shownAgentIndex(rows)
+	var lines []string
+	for index := agentsListOffset(selected, height); index < len(rows) && len(lines) < height; index++ {
+		lines = append(lines, chatModel.agentRowLine(rows[index], width, index == selected))
 	}
 	return fitBlock(lines, width, height)
 }
-
-// agentsListTop is the list's first row below its title.
-const agentsListTop = 2
 
 func (chatModel model) agentRowLine(row agentRow, width int, selected bool) string {
 	indent := strings.Repeat("  ", row.depth)
@@ -305,22 +322,18 @@ func (chatModel model) agentRowLine(row agentRow, width int, selected bool) stri
 	return line
 }
 
-// clickAgentRow opens the clicked agent of the :agents list.
-func (chatModel *model) clickAgentRow(row int) {
+// clickAgentRow opens the clicked agent of the agents tab.
+func (chatModel *model) clickAgentRow(listRow int) {
 	rows := chatModel.listedAgents()
-	height := chatModel.bodyHeight()
-	offset := max(chatModel.agentsView.selected-max(height-agentsListTop, 1)+1, 0)
-	index := offset + row - agentsListTop
-	if row < agentsListTop || index >= len(rows) {
-		return
+	offset := agentsListOffset(chatModel.shownAgentIndex(rows), max(chatModel.bodyHeight()-1, 1))
+	if index := offset + listRow; index < len(rows) {
+		chatModel.openAgent(rows[index].agentID)
 	}
-	chatModel.openAgent(rows[index].agentID)
 }
 
 // openAgent switches the window to an agent's view; the main view keeps
 // its scroll position, and a subagent's starts at its newest lines.
 func (chatModel *model) openAgent(agentID string) {
-	chatModel.agentsView = agentsView{}
 	if agentID == chatModel.agent {
 		return
 	}
@@ -332,7 +345,6 @@ func (chatModel *model) openAgent(agentID string) {
 	if agentID != "" {
 		chatModel.inserting, chatModel.scrolling = false, false
 	}
-	chatModel.agentsView = agentsView{}
 	chatModel.pane.selectedID, chatModel.pane.listOffset = "", 0
 	chatModel.pane.fullscreen = false
 	chatModel.endSelection()

@@ -141,7 +141,11 @@ func (chatModel *model) runCommand(text string) tea.Cmd {
 		return chatModel.quit()
 	case "agents":
 		chatModel.closeViews()
-		chatModel.openAgentsList()
+		if !chatModel.openAgentsTab() {
+			chatModel.notice = "no subagents yet"
+			return nil
+		}
+		chatModel.layout(true)
 	case "usage":
 		chatModel.closeViews()
 		chatModel.openUsage()
@@ -175,7 +179,6 @@ func (chatModel *model) runCommand(text string) tea.Cmd {
 		if name == "changes" {
 			tab = changesTab
 		}
-		chatModel.agentsView = agentsView{}
 		chatModel.openPane(tab)
 		if tab == changesTab && !chatModel.diffPane.review.active() {
 			chatModel.diffPane.scope = changesScope{}

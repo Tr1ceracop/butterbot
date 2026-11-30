@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -19,7 +20,31 @@ type paneTab int
 const (
 	toolsTab paneTab = iota
 	changesTab
+	agentsTab
 )
+
+var tabLabels = map[paneTab]string{toolsTab: "Tools", changesTab: "Changes", agentsTab: "Agents"}
+
+// visibleTabs are the pane's tabs in order; the agents tab only while
+// there are subagents.
+func (chatModel model) visibleTabs() []paneTab {
+	tabs := []paneTab{toolsTab, changesTab}
+	if chatModel.transcript.hasSubagents() {
+		tabs = append(tabs, agentsTab)
+	}
+	return tabs
+}
+
+func (chatModel model) nextTab() paneTab {
+	tabs := chatModel.visibleTabs()
+	index := slices.Index(tabs, chatModel.pane.tab)
+	return tabs[(index+1)%len(tabs)]
+}
+
+// nextTabHint names the tab tab switches to.
+func (chatModel model) nextTabHint() string {
+	return "tab " + strings.ToLower(tabLabels[chatModel.nextTab()])
+}
 
 // pane is the right pane's state. The Tools tab selects a call by id, so
 // the selection survives new calls; an empty id follows the newest call.
@@ -181,6 +206,10 @@ func (chatModel model) handlePaneKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			return chatModel, cmd
 		}
 	}
+	if chatModel.pane.tab == agentsTab && chatModel.handleAgentsTabKey(msg.String()) {
+		chatModel.layout(false)
+		return chatModel, nil
+	}
 	keystroke := msg.String()
 	var cmd tea.Cmd
 	switch keystroke {
@@ -192,7 +221,7 @@ func (chatModel model) handlePaneKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 	case "tab":
 		if !chatModel.pane.fullscreen {
-			chatModel.pane.tab = 1 - chatModel.pane.tab
+			chatModel.pane.tab = chatModel.nextTab()
 		}
 	case "shift+tab":
 		chatModel.pane.focused, chatModel.pane.fullscreen = false, false
@@ -308,6 +337,10 @@ func (chatModel model) paneView(width, height int) []string {
 		lines = append(lines, chatModel.changesLines(width, height-1)...)
 		return fitBlock(lines, width, height)
 	}
+	if chatModel.pane.tab == agentsTab {
+		lines = append(lines, chatModel.agentsTabLines(width, height-1)...)
+		return fitBlock(lines, width, height)
+	}
 	rows, index := chatModel.selection()
 	if index < 0 {
 		message := "No tool calls yet."
@@ -340,25 +373,25 @@ func (chatModel model) detailWindow(call *toolCall, width, height int) []string 
 
 func (chatModel model) tabBar(width int) string {
 	var tabs []string
-	for _, tab := range []struct {
-		tab   paneTab
-		label string
-	}{{toolsTab, "Tools"}, {changesTab, "Changes"}} {
-		if tab.tab != chatModel.pane.tab {
-			tabs = append(tabs, dimStyle.Render(" "+tab.label+" "))
+	for _, tab := range chatModel.visibleTabs() {
+		if tab != chatModel.pane.tab {
+			tabs = append(tabs, dimStyle.Render(" "+tabLabels[tab]+" "))
 			continue
 		}
 		style := lipgloss.NewStyle().Bold(true)
 		if chatModel.pane.focused {
 			style = style.Reverse(true)
 		}
-		tabs = append(tabs, style.Render("["+tab.label+"]"))
+		tabs = append(tabs, style.Render("["+tabLabels[tab]+"]"))
 	}
 	bar := strings.Join(tabs, " ")
 	scope := ""
 	label := chatModel.toolsFilterLabel()
-	if chatModel.pane.tab == changesTab {
+	switch chatModel.pane.tab {
+	case changesTab:
 		label = chatModel.scopeLabel()
+	case agentsTab:
+		label = chatModel.agentsSummary()
 	}
 	if label != "" {
 		scope = " " + truncate(label, max(width-lipgloss.Width(bar)-6, 4)) + " "
