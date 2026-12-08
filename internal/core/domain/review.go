@@ -16,13 +16,25 @@ type ReviewComment struct {
 	ID   string
 	Repo string
 	Path string
-	// Turn is the turn whose diff was shown; 0 for the diff since branching.
+	// Turn is the turn whose diff was shown; 0 for a diff of a tool call or
+	// of an agent's changes.
 	Turn int
 	// Snapshot is the commit the diff's new side came from, so the comment
 	// can later tell whether its lines changed.
 	Snapshot string
-	Excerpt  []DiffLine
-	Body     string
+	// Commits is the branch history the review page showed; zero for a
+	// diff of the agent's changes.
+	Commits CommitRange
+	Excerpt []DiffLine
+	Body    string
+}
+
+// CommitRange is a diff between two commits of a repo's history: From..To,
+// or with Single the changes of the commit To alone, From being its parent.
+type CommitRange struct {
+	From   string
+	To     string
+	Single bool
 }
 
 // Lines flattens the file's hunks, the index space selections use.
@@ -93,14 +105,15 @@ func (UserComments) chatEntry() {}
 
 // ReviewPrompt is appended to the agent's system prompt, so it reads the
 // comments RenderForAgent produces.
-const ReviewPrompt = `The user reviews your changes in a diff viewer and can comment on specific lines. ` +
+const ReviewPrompt = `The user reviews changes in a diff viewer and can comment on specific lines. ` +
 	`Such comments reach you as <review_comment> blocks:
 - repo is the repository's directory in your working directory; file is relative to it.
 - lines are line numbers in the new version of the file; removed_lines are line numbers of removed lines in the old version.
-- turn is the message after which the user looked at the diff (absent: the whole branch). The file may have changed since; read it if in doubt.
+- turn is the message after which the user looked at your changes (absent, with neither commit nor range: the diff was of one tool call or of an agent's changes). The file may have changed since; read it if in doubt.
 - after_turn instead of turn: the lines changed after that message and before the next one, e.g. by a background subagent or by the user.
+- commit or range instead of turn: the user reviews the repo's branch, and the diff was of that commit's own changes or of the range base..head. Both are git commits of the repo: inspect them with git (git show, git diff); the worktree may differ.
 - <hunk> holds the commented diff lines as "<marker> <line number> | <text>", marker '+' added, '-' removed, ' ' unchanged.
-Address every comment specifically: answer questions about the lines and make the changes asked for.`
+Address every comment specifically: answer questions about the lines and make the changes asked for. On a branch review, change files only when asked to.`
 
 // RenderForAgent writes a review as the agent's message.
 func RenderForAgent(comments []ReviewComment, text string) string {
@@ -131,6 +144,12 @@ func renderComment(message *strings.Builder, comment ReviewComment) {
 	writeAttribute(message, "removed_lines", removedLines)
 	if comment.Turn > 0 {
 		writeAttribute(message, "turn", strconv.Itoa(comment.Turn))
+	}
+	switch commits := comment.Commits; {
+	case commits.Single:
+		writeAttribute(message, "commit", commits.To)
+	case commits.To != "":
+		writeAttribute(message, "range", commits.From+".."+commits.To)
 	}
 	message.WriteString(">\n<hunk>\n")
 	for _, line := range comment.Excerpt {

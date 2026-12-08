@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -71,6 +72,31 @@ func TestDrivingAdaptersKnowNoAgent(t *testing.T) {
 	assertNoProductionImports(t, "../adapter/inbound", []string{
 		module + "/internal/adapter/outbound",
 	})
+}
+
+// TestDrivenAdaptersImportNoOtherAdapter keeps each outbound adapter to
+// core and platform; internal/app wires one into another. Tests may wire
+// the real ones, as internal/app does.
+func TestDrivenAdaptersImportNoOtherAdapter(t *testing.T) {
+	entries, err := os.ReadDir("../adapter/outbound")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var adapters []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			adapters = append(adapters, entry.Name())
+		}
+	}
+	for _, adapter := range adapters {
+		forbidden := []string{module + "/internal/adapter/inbound"}
+		for _, other := range adapters {
+			if other != adapter {
+				forbidden = append(forbidden, module+"/internal/adapter/outbound/"+other)
+			}
+		}
+		assertNoProductionImports(t, "../adapter/outbound/"+adapter, forbidden)
+	}
 }
 
 func TestPlatformImportsNoCore(t *testing.T) {

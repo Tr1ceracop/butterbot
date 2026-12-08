@@ -5,18 +5,26 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
+	"path/filepath"
+	"time"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/inbound/cli"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/claudecode"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/forgejo"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/forges"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/fsstate"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/git"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/gitlab"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/localfs"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/adapter/outbound/localprocess"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/service/ask"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/service/chat"
+	forgesettings "git.tr1ceracop.de/gitea_admin/butterbot/internal/core/service/forges"
+	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/service/review"
 )
 
 // Version is set at link time: -ldflags "-X git.tr1ceracop.de/gitea_admin/butterbot/internal/app.Version=v1.2.3".
@@ -29,7 +37,7 @@ var Commit = ""
 var agentTypes = []string{"claude"}
 
 func Run(ctx context.Context) error {
-	command := cli.New(openChat, listSessions, cli.Build{Version: Version, Commit: Commit}, agentTypes)
+	command := cli.New(openChat, openReview, openForgeSettings, listSessions, cli.Build{Version: Version, Commit: Commit}, agentTypes)
 	command.AddCommand(cli.NewAskCommand(openAsk, agentTypes))
 	return command.ExecuteContext(ctx)
 }
@@ -63,6 +71,16 @@ func openChat(ctx context.Context, settings cli.Settings) (port.Chat, error) {
 		return nil, err
 	}
 	return newChat(layout, launcher), nil
+}
+
+// openReview leaves no state behind until a review is opened, so shell
+// completion may use it to list the repos.
+func openReview(ctx context.Context, settings cli.Settings) (port.Review, error) {
+	layout, err := locateLayout(ctx, settings)
+	if err != nil {
+		return nil, err
+	}
+	return newReview(layout), nil
 }
 
 func listSessions(ctx context.Context, settings cli.Settings) ([]domain.SessionSummary, error) {
@@ -105,4 +123,66 @@ func newChat(layout fsstate.Layout, launcher port.AgentLauncher) *chat.Service {
 		DiffRenderer:  git.NewDiffRenderer(layout.SnapshotsDir()),
 		Files:         localfs.FileSource{},
 	})
+}
+
+func newReview(layout fsstate.Layout) *review.Service {
+	forgeClients := forges.Open(forgesPath(), forges.Options{HTTPClient: forgeHTTPClient(), Drafts: fsstate.NewReviewDraftStore(layout), Adapters: forgeAdapters})
+	return review.New(review.Dependencies{
+		Workspace:     git.NewWorkspaceSource(layout.Root),
+		History:       git.HistorySource{},
+		Snapshots:     git.NewSnapshotStore(layout.SnapshotsDir(), layout.WorkspaceKey()),
+		DiffRenderer:  git.NewDiffRenderer(layout.SnapshotsDir()),
+		MergeRequests: forgeClients,
+		Publisher:     forgeClients,
+		Resolver:      forgeClients,
+	})
+}
+
+// openForgeSettings, like openReview, leaves no state behind.
+func openForgeSettings(ctx context.Context, settings cli.Settings) (port.ForgeSettings, error) {
+	layout, err := locateLayout(ctx, settings)
+	if err != nil {
+		return nil, err
+	}
+	return newForgeSettings(layout), nil
+}
+
+func newForgeSettings(layout fsstate.Layout) *forgesettings.Service {
+	return forgesettings.New(forgesettings.Dependencies{
+		Config:    forges.NewConfigFile(forgesPath(), nil),
+		Checker:   forges.NewChecker(forges.Options{HTTPClient: forgeHTTPClient()}),
+		Workspace: git.NewWorkspaceSource(layout.Root),
+		Remotes:   forges.RemoteSource{},
+	})
+}
+
+// forgesPath is $XDG_CONFIG_HOME/butterbot/forges.json; without one no
+// forge is known. The review reads it anew whenever it changed.
+func forgesPath() string {
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(configDir, "butterbot", "forges.json")
+}
+
+var forgeAdapters = map[domain.ForgeType]forges.NewAdapter{
+	domain.ForgeForgejo: func(hosts []forges.Host, httpClient *http.Client) forges.Adapter {
+		forgejoHosts := make([]forgejo.Host, 0, len(hosts))
+		for _, host := range hosts {
+			forgejoHosts = append(forgejoHosts, forgejo.Host{Name: host.Name, BaseURL: host.BaseURL, Token: host.Token})
+		}
+		return forgejo.New(forgejo.Config{Hosts: forgejoHosts, HTTPClient: httpClient})
+	},
+	domain.ForgeGitLab: func(hosts []forges.Host, httpClient *http.Client) forges.Adapter {
+		gitlabHosts := make([]gitlab.Host, 0, len(hosts))
+		for _, host := range hosts {
+			gitlabHosts = append(gitlabHosts, gitlab.Host{Name: host.Name, BaseURL: host.BaseURL, Token: host.Token})
+		}
+		return gitlab.New(gitlab.Options{Hosts: gitlabHosts, HTTPClient: httpClient})
+	},
+}
+
+func forgeHTTPClient() *http.Client {
+	return &http.Client{Timeout: 30 * time.Second}
 }

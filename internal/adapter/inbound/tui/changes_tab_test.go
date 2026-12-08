@@ -127,7 +127,7 @@ func runCmd(t *testing.T, chatModel model, cmd tea.Cmd) model {
 		switch msg := next().(type) {
 		case tea.BatchMsg:
 			pending = append(pending, msg...)
-		case diffLoadedMsg, hostViewMsg, modelsLoadedMsg, modelSetMsg, sessionsLoadedMsg, mcpServersLoadedMsg, mcpReconnectedMsg, mcpSignInStartedMsg, mcpSignInFinishedMsg:
+		case diffLoadedMsg, reviewOpenedMsg, mergeRequestChosenMsg, reviewDiffLoadedMsg, reviewThreadsLoadedMsg, reviewGeneralLoadedMsg, reviewDraftsLoadedMsg, reviewDraftWrittenMsg, reviewResolvedMsg, reviewSubmittedMsg, hostViewMsg, modelsLoadedMsg, modelSetMsg, sessionsLoadedMsg, mcpServersLoadedMsg, mcpReconnectedMsg, mcpSignInStartedMsg, mcpSignInFinishedMsg, forgesLoadedMsg, forgeSuggestedMsg, forgeSavedMsg, forgeCheckedMsg:
 			updated, followUp := chatModel.Update(msg)
 			chatModel = updated.(model)
 			if _, isHostView := msg.(hostViewMsg); !isHostView {
@@ -163,8 +163,7 @@ func TestChangesTabListsFilesAndDiff(t *testing.T) {
 	chat := changesChat()
 	chat.diffs[2][0].Fallback = "diff filter \"delta\" turned 9 lines into 8"
 	chatModel := resized(newTestModel(chat), 160, 40)
-	chatModel, _ = press(t, chatModel, command("changes"))
-	chatModel, cmd := press(t, chatModel, letter('t'))
+	chatModel, cmd := press(t, chatModel, command("changes"))
 	if !strings.Contains(plainView(chatModel), "loading…") {
 		t.Errorf("no loading state:\n%s", plainView(chatModel))
 	}
@@ -209,15 +208,6 @@ func TestChangesTabListsFilesAndDiff(t *testing.T) {
 func TestChangesScopeKeys(t *testing.T) {
 	chat := changesChat()
 	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
-	if bar := lineWith(t, plainView(chatModel), "[Changes]"); !strings.Contains(bar, "branch") {
-		t.Errorf("tab bar %q", bar)
-	}
-	assertContains(t, plainView(chatModel), "  M x.go", "  M z.ts", "2 files +4 −1")
-	chatModel = pressAndRun(t, chatModel, letter('['))
-	if chatModel.diffPane.scope.kind != port.ScopeBranch || !strings.Contains(chatModel.notice, "t picks") {
-		t.Errorf("[ on the branch: scope %+v, notice %q", chatModel.diffPane.scope, chatModel.notice)
-	}
-	chatModel = pressAndRun(t, chatModel, letter('t'))
 	if bar := lineWith(t, plainView(chatModel), "[Changes]"); !strings.Contains(bar, "turn 2 of 2 (live)") {
 		t.Errorf("tab bar %q", bar)
 	}
@@ -232,11 +222,11 @@ func TestChangesScopeKeys(t *testing.T) {
 	if !chatModel.diffPane.scope.latest || chatModel.shownTurn() != 2 {
 		t.Errorf("scope %+v", chatModel.diffPane.scope)
 	}
-	if want := []int{0, 2, 1}; fmt.Sprint(chat.diffRequests) != fmt.Sprint(want) {
+	if want := []int{2, 1}; fmt.Sprint(chat.diffRequests) != fmt.Sprint(want) {
 		t.Errorf("requests %v, want %v: turn diffs are cached", chat.diffRequests, want)
 	}
 	chatModel = pressAndRun(t, chatModel, letter('r'))
-	if last := chat.diffRequests[len(chat.diffRequests)-1]; len(chat.diffRequests) != 4 || last != 2 {
+	if last := chat.diffRequests[len(chat.diffRequests)-1]; len(chat.diffRequests) != 3 || last != 2 {
 		t.Errorf("r did not reload: %v", chat.diffRequests)
 	}
 	chatModel = pressAndRun(t, chatModel, letter('t'))
@@ -244,7 +234,7 @@ func TestChangesScopeKeys(t *testing.T) {
 	chatModel = pressAndRun(t, chatModel, letter('t'))
 	assertContains(t, plainView(chatModel), "No agent changed files yet.")
 	chatModel = pressAndRun(t, chatModel, letter('t'))
-	if chatModel.diffPane.scope.kind != port.ScopeBranch || len(chat.diffRequests) != 4 {
+	if chatModel.diffPane.scope.kind != port.ScopeTurn || !chatModel.diffPane.scope.latest || len(chat.diffRequests) != 3 {
 		t.Errorf("scope %+v, requests %v", chatModel.diffPane.scope, chat.diffRequests)
 	}
 }
@@ -253,7 +243,7 @@ func TestChangesStepThroughTheRunningTurn(t *testing.T) {
 	chat := changesChat()
 	chat.running = 3
 	chat.diffs[3] = []domain.RenderedDiff{renderedOf("now", zTs)}
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'))
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
 	if bar := lineWith(t, plainView(chatModel), "[Changes]"); !strings.Contains(bar, "turn 3 of 3 (live)") {
 		t.Errorf("tab bar %q", bar)
 	}
@@ -271,27 +261,25 @@ func TestChangesStepThroughTheRunningTurn(t *testing.T) {
 func TestChangesEmptyStates(t *testing.T) {
 	chat := &fakeChat{}
 	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
-	assertContains(t, plainView(chatModel), "No changes on the branch.")
-	chatModel = pressAndRun(t, chatModel, letter('t'))
 	assertContains(t, plainView(chatModel), "No turns yet. t shows another scope.", "no turns")
 
 	chat.turns = []domain.Turn{{Index: 1, Before: domain.SnapshotSet{"api": "b"}}, {Index: 2}}
-	chatModel = pressAndRun(t, chatModel, letter('t'), letter('t'), letter('t'), letter('t'))
+	chatModel = pressAndRun(t, chatModel, letter('t'), letter('t'), letter('t'))
 	assertContains(t, plainView(chatModel), "Turn 2 has no snapshots: its changes are unknown.")
 	chatModel = pressAndRun(t, chatModel, letter('['))
 	assertContains(t, plainView(chatModel), "Turn 1 changed no files.")
-	if fmt.Sprint(chat.diffRequests) != "[0 1]" {
+	if fmt.Sprint(chat.diffRequests) != "[1]" {
 		t.Errorf("requests %v", chat.diffRequests)
 	}
 
-	chat.diffErrors = map[int]error{0: errors.New("snapshot of api: disk full")}
-	chatModel = pressAndRun(t, chatModel, letter('t'), letter('t'), letter('t'), letter('r'))
+	chat.diffErrors = map[int]error{1: errors.New("snapshot of api: disk full")}
+	chatModel = pressAndRun(t, chatModel, letter('r'))
 	assertContains(t, plainView(chatModel), "diff: snapshot of api: disk full")
 }
 
 func TestTurnRecordedRefreshesTheTab(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'))
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
 	turn3 := domain.Turn{Index: 3, Before: domain.SnapshotSet{"api": "a2"}}
 	chat.turns = append(chat.turns, turn3)
 	chat.diffs[3] = []domain.RenderedDiff{renderedOf("a3", zTs)}
@@ -313,14 +301,14 @@ func TestTurnRecordedRefreshesTheTab(t *testing.T) {
 	updated, cmd = chatModel.Update(updateMsg{update: domain.EntryAdded{Entry: domain.TurnRecorded{Turn: turn5}}})
 	runCmd(t, updated.(model), cmd)
 	// Turn 3 loads again once turn 4 ends it: until then it ended now.
-	if fmt.Sprint(chat.diffRequests) != "[0 2 3 3 0 0]" {
-		t.Errorf("requests %v: the branch is not reloaded", chat.diffRequests)
+	if fmt.Sprint(chat.diffRequests) != "[2 3 3 4 5]" {
+		t.Errorf("requests %v: the latest turn is not followed", chat.diffRequests)
 	}
 }
 
 func TestCommentOnSelectedLines(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'), enterKey)
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), enterKey)
 	if !chatModel.diffPane.linesFocused || chatModel.shownRows()[chatModel.diffPane.cursor].Plain != "-old" {
 		t.Fatalf("cursor not on the first change: %+v", chatModel.diffPane)
 	}
@@ -356,10 +344,12 @@ func TestCommentOnSelectedLines(t *testing.T) {
 	if chatModel.diffPane.review.active() || chatModel.notice != "comment sent" {
 		t.Errorf("review %+v, notice %q", chatModel.diffPane.review, chatModel.notice)
 	}
-	if marked := lineWith(t, plainView(chatModel), "+more"); !strings.Contains(marked, "●+more") {
-		t.Errorf("no marker: %q", marked)
+	for _, text := range []string{"-old", "+new", "+more"} {
+		if marked := lineWith(t, plainView(chatModel), text); !strings.Contains(marked, "▐"+text) {
+			t.Errorf("no range bar: %q", marked)
+		}
 	}
-	if unmarked := lineWith(t, plainView(chatModel), " end"); strings.Contains(unmarked, "●") {
+	if unmarked := lineWith(t, plainView(chatModel), " end"); strings.ContainsAny(unmarked, "●▐") {
 		t.Errorf("marker on an uncommented line: %q", unmarked)
 	}
 
@@ -370,7 +360,7 @@ func TestCommentOnSelectedLines(t *testing.T) {
 
 func TestCommentEdgeCases(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'), enterKey)
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), enterKey)
 	chatModel = pressAndRun(t, chatModel, letter('G'), letter('k'), letter('k'))
 	if row := chatModel.shownRows()[chatModel.diffPane.cursor]; row.Kind != domain.RowHunkHeader {
 		t.Fatalf("cursor on %+v", row)
@@ -406,7 +396,7 @@ func TestCommentEdgeCases(t *testing.T) {
 
 func TestEnterInTheCommentsInsertModeIsANewline(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'), enterKey, letter('c'))
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), enterKey, letter('c'))
 	assertContains(t, lineWith(t, plainView(chatModel), "INSERT"), "enter newline")
 	chatModel, _ = press(t, chatModel, letter('a'), enterKey, letter('b'))
 	if len(chat.reviews) != 0 || !chatModel.diffPane.review.composing {
@@ -421,13 +411,13 @@ func TestEnterInTheCommentsInsertModeIsANewline(t *testing.T) {
 func TestCommentedLinesFromHistoryAreMarked(t *testing.T) {
 	chat := changesChat()
 	chat.history = []domain.ChatEntry{domain.UserComments{Comments: []domain.ReviewComment{{Repo: "api", Path: "y.go", Excerpt: []domain.DiffLine{addedLine(1, "hello")}}}}}
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'), letter('j'))
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('j'))
 	assertContains(t, plainView(chatModel), "●+hello")
 }
 
 func TestHostView(t *testing.T) {
 	chat := changesChat()
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'), letter('D'))
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('D'))
 	if fmt.Sprint(chat.hostViews) != "[2 api/x.go false]" || !strings.Contains(chatModel.notice, "[exec]") {
 		t.Errorf("host views %v, notice %q", chat.hostViews, chatModel.notice)
 	}
@@ -452,7 +442,7 @@ func TestEditOpensTheSelectedFileInTheEditor(t *testing.T) {
 		t.Fatal(err)
 	}
 	editor := &fakeEditor{reply: "edited\n"}
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'))
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
 	chatModel.editor = editor.edit
 	chatModel, _ = press(t, chatModel, letter('e'))
 	if editor.path != xPath || editor.line != 0 || editor.opened != "old\n" {
@@ -488,7 +478,7 @@ func TestEditWithTheLinesInFocusOpensTheCursorsLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	editor := &fakeEditor{}
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'), enterKey)
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), enterKey)
 	chatModel.editor = editor.edit
 	for _, test := range []struct {
 		key  tea.KeyPressMsg
@@ -548,7 +538,7 @@ func TestLineSpan(t *testing.T) {
 }
 
 func TestCommentEditorOpensFramedBelowTheSelection(t *testing.T) {
-	chatModel := pressAndRun(t, resized(newTestModel(changesChat()), 160, 40), command("changes"), letter('t'), enterKey, letter('v'), letter('j'), letter('c'))
+	chatModel := pressAndRun(t, resized(newTestModel(changesChat()), 160, 40), command("changes"), enterKey, letter('v'), letter('j'), letter('c'))
 	chatModel = typeText(t, chatModel, "why two lines?")
 	lines := strings.Split(plainView(chatModel), "\n")
 	selectionEnd := slices.IndexFunc(lines, func(line string) bool { return strings.Contains(line, "+new") })
@@ -579,7 +569,7 @@ func TestCommentEditorStaysInViewWhileScrolling(t *testing.T) {
 	long := domain.FileDiff{Repo: "api", NewPath: "long.go", Status: domain.FileAdded, Hunks: []domain.Hunk{{NewStart: 1, NewLines: 50, Lines: addedLines}}}
 	chat := &fakeChat{turns: []domain.Turn{turn1}, diffs: map[int][]domain.RenderedDiff{1: {renderedOf("a1", long)}}}
 	chatModel := resized(newTestModel(chat), 160, 30)
-	chatModel = pressAndRun(t, chatModel, command("changes"), letter('t'), enterKey, letter('G'), letter('v'), letter('k'), letter('k'), letter('c'))
+	chatModel = pressAndRun(t, chatModel, command("changes"), enterKey, letter('G'), letter('v'), letter('k'), letter('k'), letter('c'))
 	cursor := chatModel.diffPane.cursor
 	column, row := cellOf(t, chatModel, "+line 48", 0)
 	for range 20 {

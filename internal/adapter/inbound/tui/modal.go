@@ -20,7 +20,7 @@ type commandLine struct {
 }
 
 // commandNames are the commands, in the order completion offers them.
-var commandNames = []string{"agents", "agent", "changes", "tooluse", "usage", "models", "model", "sessions", "session", "mcps", "mouse", "quit", "q"}
+var commandNames = []string{"agents", "agent", "changes", "review", "tooluse", "usage", "models", "model", "sessions", "session", "mcps", "forges", "mouse", "quit", "q"}
 
 // completions are the whole command lines that complete text: commands,
 // then an agent's handle or a mode as their argument.
@@ -49,6 +49,8 @@ func (chatModel model) completions(text string) []string {
 		arguments = chatModel.sessionCompletions()
 	case "mcps":
 		arguments = []string{"reload"}
+	case "review":
+		arguments = chatModel.reviewRepoCompletions()
 	}
 	var matches []string
 	for _, candidate := range arguments {
@@ -158,8 +160,12 @@ func (chatModel *model) runCommand(text string) tea.Cmd {
 		return chatModel.setModel(argument)
 	case "sessions":
 		return chatModel.openSessions()
+	case "review":
+		return chatModel.startReview(argument)
 	case "mcps":
 		return chatModel.runMCPCommand(argument)
+	case "forges":
+		return chatModel.openForges()
 	case "session":
 		if argument == "" {
 			return chatModel.openSessions()
@@ -181,7 +187,7 @@ func (chatModel *model) runCommand(text string) tea.Cmd {
 		}
 		chatModel.openPane(tab)
 		if tab == changesTab && !chatModel.diffPane.review.active() {
-			chatModel.diffPane.scope = changesScope{}
+			chatModel.diffPane.scope = latestTurnScope()
 		}
 		chatModel.layout(true)
 	case "mouse":
@@ -190,6 +196,7 @@ func (chatModel *model) runCommand(text string) tea.Cmd {
 			chatModel.mouse = true
 		case "off":
 			chatModel.mouse = false
+			chatModel.splitDrag = splitDrag{}
 		default:
 			chatModel.notice = ":mouse on or :mouse off"
 		}
@@ -241,7 +248,7 @@ func (chatModel model) modeBadge() string {
 	switch {
 	case chatModel.command.active:
 		return commandModeStyle.Render(" COMMAND ")
-	case chatModel.inserting:
+	case chatModel.inserting, chatModel.forgesView.open && chatModel.forgesView.form != nil:
 		return insertModeStyle.Render(" INSERT ")
 	case chatModel.scrolling:
 		return normalModeStyle.Render(" SCROLL ")

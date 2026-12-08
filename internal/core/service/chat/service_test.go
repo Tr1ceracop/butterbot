@@ -26,10 +26,6 @@ func (fakeWorkspace) Workspace(context.Context) (domain.Workspace, error) {
 	}}, nil
 }
 
-func (fakeWorkspace) MergeBase(_ context.Context, repo domain.WorkspaceRepo) (string, error) {
-	return "base(" + repo.Path + ")", nil
-}
-
 // WorktreeBase knows the worktrees below .claude/worktrees only.
 func (fakeWorkspace) WorktreeBase(_ context.Context, repo, worktree domain.WorkspaceRepo) (string, error) {
 	if !strings.HasPrefix(worktree.Path, repo.Path+"/.claude/worktrees/") {
@@ -566,10 +562,6 @@ func TestNewSessionLogsOnceTheAgentNamesIt(t *testing.T) {
 	if err != nil || len(files) != 2 || files[0].NewPath != "api-1..peek-api-7" || files[1].NewPath != "web-2..peek-web-8" {
 		t.Errorf("latest turn diff %+v, %v; want it to end now", files, err)
 	}
-	files, err = chat.Diff(ctx, port.DiffScope{})
-	if err != nil || len(files) != 2 || files[0].NewPath != "base(/work/api)..peek-api-9" {
-		t.Errorf("diff since branching %+v, %v", files, err)
-	}
 	if _, err := chat.Diff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 9}); !errors.Is(err, domain.ErrNoSuchTurn) {
 		t.Errorf("unknown turn: %v", err)
 	}
@@ -1060,13 +1052,13 @@ func TestRenderedDiffsFollowTheScope(t *testing.T) {
 		t.Errorf("turn ranges %+v", got)
 	}
 
-	rendered, err = chat.RenderDiff(ctx, port.DiffScope{}, port.DiffTarget{Repo: "api", Path: "main.go"})
+	rendered, err = chat.RenderDiff(ctx, turnScope, port.DiffTarget{Repo: "api", Path: "main.go"})
 	if err != nil || len(rendered) != 1 {
-		t.Errorf("branch diff %+v, %v", rendered, err)
+		t.Errorf("one file's turn diff %+v, %v", rendered, err)
 	}
-	wantRanges = []domain.DiffRange{{Repo: "api", From: "base(/work/api)", To: "peek-api-9", Path: "main.go"}}
+	wantRanges = []domain.DiffRange{{Repo: "api", From: "api-1", To: "peek-api-9", Path: "main.go"}}
 	if got := fixture.renderer.takeRanges(); !reflect.DeepEqual(got, wantRanges) {
-		t.Errorf("branch ranges %+v", got)
+		t.Errorf("one file's turn ranges %+v", got)
 	}
 
 	if _, err := chat.RenderDiff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 9}, port.DiffTarget{}); !errors.Is(err, domain.ErrNoSuchTurn) {

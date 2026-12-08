@@ -30,6 +30,11 @@ type changesScope struct {
 	agent     string
 }
 
+// latestTurnScope is where the tab starts: the newest turn.
+func latestTurnScope() changesScope {
+	return changesScope{kind: port.ScopeTurn, latest: true}
+}
+
 // diffKey names a load of the tab's diff.
 type diffKey struct {
 	scope port.DiffScope
@@ -190,8 +195,6 @@ func (chatModel model) viewScope() changesScope {
 func (chatModel model) shownScope() port.DiffScope {
 	scope := chatModel.viewScope()
 	switch scope.kind {
-	case port.ScopeTurn:
-		return port.DiffScope{Kind: port.ScopeTurn, Turn: chatModel.shownTurn()}
 	case port.ScopeToolCall:
 		return port.DiffScope{Kind: port.ScopeToolCall, ToolUseID: scope.toolUseID}
 	case port.ScopeAgent:
@@ -199,7 +202,7 @@ func (chatModel model) shownScope() port.DiffScope {
 	case port.ScopeWorktree:
 		return port.DiffScope{Kind: port.ScopeWorktree, Agent: scope.agent}
 	}
-	return port.DiffScope{Kind: port.ScopeBranch}
+	return port.DiffScope{Kind: port.ScopeTurn, Turn: chatModel.shownTurn()}
 }
 
 // scopeEndsNow tells whether the shown diff ends at the worktree, so the
@@ -211,8 +214,6 @@ func (chatModel model) scopeEndsNow() bool {
 	}
 	scope := chatModel.diffPane.scope
 	switch scope.kind {
-	case port.ScopeBranch:
-		return true
 	case port.ScopeTurn:
 		turnIndex := chatModel.shownTurn()
 		return turnIndex > 0 && turnIndex == chatModel.newestTurn()
@@ -411,7 +412,7 @@ func (chatModel *model) turnRecorded(turn domain.Turn) {
 	chatModel.refreshLive()
 }
 
-// cycleScope goes on from branch to turn, tool call, agent and back.
+// cycleScope goes on from turn to tool call, agent and back.
 func (chatModel *model) cycleScope() {
 	scope := &chatModel.diffPane.scope
 	scope.kind = (scope.kind + 1) % (port.ScopeAgent + 1)
@@ -436,8 +437,6 @@ func (chatModel *model) cycleScope() {
 func (chatModel *model) stepScope(delta int) {
 	scope := &chatModel.diffPane.scope
 	switch scope.kind {
-	case port.ScopeBranch:
-		chatModel.notice = "t picks turns, tool calls or agents to step through"
 	case port.ScopeTurn:
 		stops := chatModel.turnStops()
 		if len(stops) == 0 {
@@ -509,12 +508,6 @@ func (chatModel model) scopeLabel() string {
 		live = " (live)"
 	}
 	switch scope.kind {
-	case port.ScopeTurn:
-		turnIndex := chatModel.shownTurn()
-		if turnIndex == 0 {
-			return "no turns"
-		}
-		return fmt.Sprintf("turn %d of %d", turnIndex, chatModel.newestTurn()) + live
 	case port.ScopeToolCall:
 		if scope.toolUseID == "" {
 			return "no tool calls"
@@ -528,7 +521,11 @@ func (chatModel model) scopeLabel() string {
 		}
 		return "worktree" + live
 	}
-	return "branch"
+	turnIndex := chatModel.shownTurn()
+	if turnIndex == 0 {
+		return "no turns"
+	}
+	return fmt.Sprintf("turn %d of %d", turnIndex, chatModel.newestTurn()) + live
 }
 
 // callLabel names a call by tool and argument, and the subagent that made it.
@@ -747,6 +744,11 @@ func (chatModel *model) syncChanges() {
 	state.diffOffset = max(min(diffOffset, len(diffRows)-rowsHeight), 0)
 }
 
+func (state changesState) keepCommentInView(offset, rowsHeight int) int {
+	from, to := state.review.rangeOf(state.cursor)
+	return state.review.keepInView(offset, from, to, rowsHeight)
+}
+
 func firstChange(rows []domain.DiffRow, file domain.FileDiff) int {
 	for index, row := range rows {
 		if row.Kind == domain.RowLine && file.Hunks[row.Hunk].Lines[row.Line].Kind != domain.LineContext {
@@ -936,10 +938,6 @@ func (chatModel model) noChangesMessage() string {
 	switch {
 	case chatModel.ownEdits():
 		return "The agent changed no files so far."
-	case scope.kind == port.ScopeTurn && chatModel.scopeEndsNow():
-		return fmt.Sprintf("Turn %d changed no files so far.", chatModel.shownTurn())
-	case scope.kind == port.ScopeTurn:
-		return fmt.Sprintf("Turn %d changed no files.", chatModel.shownTurn())
 	case scope.kind == port.ScopeToolCall:
 		return chatModel.callLabel(scope.toolUseID) + " changed no files."
 	case scope.kind == port.ScopeAgent:
@@ -948,8 +946,10 @@ func (chatModel model) noChangesMessage() string {
 		return "The subagent's worktree has no changes so far."
 	case scope.kind == port.ScopeWorktree:
 		return "The subagent's worktree has no changes."
+	case chatModel.scopeEndsNow():
+		return fmt.Sprintf("Turn %d changed no files so far.", chatModel.shownTurn())
 	}
-	return "No changes on the branch."
+	return fmt.Sprintf("Turn %d changed no files.", chatModel.shownTurn())
 }
 
 // diffErrorLines explains a failed load; an agent's changes mixed up with
@@ -989,22 +989,8 @@ func (chatModel model) diffLines(width int) []string {
 	rowsHeight := chatModel.diffRowsHeight()
 	for index := state.diffOffset; index < min(state.diffOffset+rowsHeight, len(rows)); index++ {
 		row := rows[index]
-		gutter := " "
-		switch {
-		case state.review.selecting && index >= from && index <= to:
-			gutter = warningStyle.Render("┃")
-		case state.linesFocused && index == state.cursor:
-			gutter = lipgloss.NewStyle().Bold(true).Render("›")
-		}
-		marker := " "
-		if row.Kind == domain.RowLine && chatModel.commented[markOf(file.Repo, file.Path(), file.Hunks[row.Hunk].Lines[row.Line])] {
-			marker = cardTitleStyle.Render("●")
-		}
-		text := row.Colored
-		if text == "" {
-			text = row.Plain
-		}
-		lines = append(lines, gutter+marker+fitLine(text, max(width-diffGutterWidth, 1)))
+		gutter := diffGutter(state.review.selecting && index >= from && index <= to, state.linesFocused && index == state.cursor)
+		lines = append(lines, gutter+chatModel.commentMarker(file, row)+fitLine(rowText(row), max(width-diffGutterWidth, 1)))
 		if state.review.composing && index == to {
 			lines = append(lines, chatModel.commentEditorLines(width)...)
 		}

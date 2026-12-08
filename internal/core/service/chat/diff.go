@@ -114,8 +114,6 @@ func (session *session) diffRanges(ctx context.Context, scope port.DiffScope, on
 	var diffRanges []domain.DiffRange
 	var err error
 	switch scope.Kind {
-	case port.ScopeBranch:
-		return session.branchRanges(ctx, onlyRepo)
 	case port.ScopeTurn:
 		diffRanges, err = session.turnRanges(ctx, scope.Turn, onlyRepo)
 	case port.ScopeToolCall:
@@ -262,27 +260,6 @@ func (session *session) peek(ctx context.Context, onlyRepo string) (domain.Snaps
 		snapshots[repo.Name] = commit
 	}
 	return snapshots, nil
-}
-
-// branchRanges run from each branch's merge base with its repo's default
-// branch to now.
-func (session *session) branchRanges(ctx context.Context, onlyRepo string) ([]domain.DiffRange, error) {
-	var diffRanges []domain.DiffRange
-	for _, repo := range session.workspace.Repos {
-		if onlyRepo != "" && repo.Name != onlyRepo {
-			continue
-		}
-		base, err := session.dependencies.Workspace.MergeBase(ctx, repo)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", repo.Name, err)
-		}
-		now, err := session.dependencies.Snapshots.Peek(ctx, repo)
-		if err != nil {
-			return nil, err
-		}
-		diffRanges = append(diffRanges, domain.DiffRange{Repo: repo.Name, From: base, To: now})
-	}
-	return diffRanges, nil
 }
 
 func (session *session) parseRanges(ctx context.Context, diffRanges []domain.DiffRange) ([]domain.FileDiff, error) {

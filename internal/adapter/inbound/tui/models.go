@@ -128,6 +128,8 @@ func (chatModel *model) closeViews() {
 	chatModel.modelChoice.open = false
 	chatModel.sessionChoice.open = false
 	chatModel.mcpView.open = false
+	chatModel.forgesView.open, chatModel.forgesView.form, chatModel.forgesView.deleting = false, nil, ""
+	chatModel.closeReview()
 }
 
 func (chatModel *model) handleModelsKey(keystroke string) tea.Cmd {

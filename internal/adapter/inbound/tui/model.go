@@ -127,7 +127,7 @@ type model struct {
 	// diffs caches the Changes tab's loads and commented its marked lines;
 	// like changes, shared by copies and written only by Update.
 	diffs        map[diffKey]*loadedDiff
-	commented    map[lineMark]bool
+	commented    map[lineMark]commentMark
 	commentInput textarea.Model
 	// agent is the agent whose view the window shows, "" for the main one.
 	agent string
@@ -143,8 +143,20 @@ type model struct {
 	modelChoice   modelChoice
 	sessionChoice sessionChoice
 	mcpView       mcpView
+	forgesView    forgesView
+	// forgeSettings is what :forges edits; nil offers no forges.
+	forgeSettings port.ForgeSettings
 	// listSessions lists the sessions :sessions offers; nil offers none.
 	listSessions func() ([]domain.SessionSummary, error)
+	// reviewer is what :review shows; nil offers no review.
+	reviewer   port.Review
+	reviewPage reviewPage
+	// splitWidths are the left sides' widths the user moved the separators
+	// to, 0 for a split's default; drawn clamped to the window.
+	splitWidths [splitCount]int
+	splitDrag   splitDrag
+	// startCmd is what Init runs for the view the model starts on.
+	startCmd tea.Cmd
 	// exit is what the user left for, set before quitting.
 	exit Exit
 
@@ -177,6 +189,8 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 		chat:             chat,
 		sessionID:        chat.SessionID(),
 		listSessions:     options.ListSessions,
+		reviewer:         options.Review,
+		forgeSettings:    options.Forges,
 		name:             options.Name,
 		branch:           options.Branch,
 		mouse:            true,
@@ -192,9 +206,10 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 		openURL:          openInBrowser,
 		mcpPollInterval:  2 * time.Second,
 		diffs:            map[diffKey]*loadedDiff{},
-		commented:        map[lineMark]bool{},
+		commented:        map[lineMark]commentMark{},
 		contexts:         map[string]domain.ContextUsage{},
 		commentInput:     newCommentInput(),
+		diffPane:         changesState{scope: latestTurnScope()},
 		background:       options.Theme.backgroundColor(),
 		themedBackground: options.Theme.backgroundColor() != nil,
 	}
@@ -212,6 +227,12 @@ func newModel(ctx context.Context, chat port.ChatSession, options Options) model
 		}
 	}
 	chatModel.sessionChoice.open = options.OpenSessions && chatModel.canSwitchSessions()
+	if options.OpenReview {
+		chatModel.startCmd = chatModel.startReview(options.ReviewRepo)
+	}
+	if options.OpenForges {
+		chatModel.startCmd = chatModel.openForges()
+	}
 	// Nothing runs yet in this process: what a previous one left open is over.
 	chatModel.transcript.stopAll()
 	if turns := chat.Turns(); len(turns) > 0 {
@@ -225,13 +246,13 @@ func (chatModel model) Init() tea.Cmd {
 	if chatModel.sessionChoice.open {
 		loadSessions = chatModel.loadSessions()
 	}
-	return tea.Batch(textarea.Blink, tea.RequestBackgroundColor, loadSessions)
+	return tea.Batch(textarea.Blink, tea.RequestBackgroundColor, loadSessions, chatModel.startCmd)
 }
 
 func (chatModel model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	updated, cmd := chatModel.update(msg)
 	next := updated.(model)
-	cmd = tea.Batch(cmd, next.requestChange(), next.requestPermissionPreview(), next.requestDiff(), next.scheduleLiveTick())
+	cmd = tea.Batch(cmd, next.requestChange(), next.requestPermissionPreview(), next.requestDiff(), next.scheduleLiveTick(), next.requestReviewDiff())
 	return next, cmd
 }
 
@@ -253,6 +274,42 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		chatModel.diffLoaded(msg)
 		chatModel.layout(false)
 		return chatModel, nil
+	case reviewOpenedMsg:
+		cmd := chatModel.reviewOpened(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	case mergeRequestChosenMsg:
+		cmd := chatModel.mergeRequestChosen(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	case reviewThreadsLoadedMsg:
+		chatModel.reviewThreadsLoaded(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case reviewDiffLoadedMsg:
+		chatModel.reviewDiffLoaded(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case reviewGeneralLoadedMsg:
+		chatModel.reviewGeneralLoaded(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case reviewDraftsLoadedMsg:
+		chatModel.reviewDraftsLoaded(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case reviewDraftWrittenMsg:
+		chatModel.reviewDraftWritten(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case reviewResolvedMsg:
+		chatModel.reviewResolved(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case reviewSubmittedMsg:
+		cmd := chatModel.reviewSubmitted(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
 	case liveTickMsg:
 		chatModel.liveTick()
 		return chatModel, nil
@@ -300,7 +357,28 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return chatModel, cmd
 	case mcpPollMsg:
 		return chatModel, chatModel.mcpPolled(msg)
+	case forgesLoadedMsg:
+		chatModel.forgesLoaded(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case forgeSuggestedMsg:
+		chatModel.forgeSuggested(msg)
+		chatModel.layout(false)
+		return chatModel, nil
+	case forgeSavedMsg:
+		cmd := chatModel.forgeSaved(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	case forgeCheckedMsg:
+		chatModel.forgeChecked(msg)
+		chatModel.layout(false)
+		return chatModel, nil
 	case tea.PasteMsg:
+		if chatModel.forgesView.open && chatModel.forgesView.form != nil && !chatModel.command.active {
+			chatModel.pasteIntoForgeForm(msg.Content)
+			chatModel.layout(false)
+			return chatModel, nil
+		}
 		if chatModel.mcpView.open && chatModel.mcpView.signIn != nil && !chatModel.command.active {
 			chatModel.pasteMCPRedirect(msg.Content)
 			chatModel.layout(false)
@@ -337,7 +415,24 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return chatModel.handleKey(msg)
 	case tea.MouseClickMsg:
 		if chatModel.mouse && msg.Button == tea.MouseLeft {
+			if chatModel.pressSeparator(msg.X, msg.Y) {
+				chatModel.layout(false)
+				return chatModel, nil
+			}
 			chatModel.click(msg.X, msg.Y)
+		}
+		return chatModel, nil
+	case tea.MouseMotionMsg:
+		if chatModel.mouse && chatModel.splitDrag.active {
+			chatModel.dragSeparator(msg.X)
+			chatModel.layout(false)
+		}
+		return chatModel, nil
+	case tea.MouseReleaseMsg:
+		if chatModel.splitDrag.active {
+			chatModel.dragSeparator(msg.X)
+			chatModel.splitDrag.active = false
+			chatModel.layout(false)
 		}
 		return chatModel, nil
 	case tea.MouseWheelMsg:
@@ -356,7 +451,7 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			chatModel.layout(false)
 		}
 	}
-	if chatModel.diffPane.review.composing {
+	if chatModel.commentSelection().composing || chatModel.reviewPage.submit != nil {
 		chatModel.commentInput, commentCmd = chatModel.commentInput.Update(msg)
 	}
 	return chatModel, tea.Batch(inputCmd, commentCmd)
@@ -364,7 +459,7 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 // animating tells whether something on screen shows the spinner.
 func (chatModel model) animating() bool {
-	return !chatModel.stopped && (chatModel.busy || chatModel.transcript.running())
+	return !chatModel.stopped && (chatModel.busy || chatModel.transcript.running()) || chatModel.forgesView.checking() || chatModel.reviewPage.forgeBusy != ""
 }
 
 func (chatModel *model) startSpinner() tea.Cmd {
@@ -398,6 +493,16 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 	if chatModel.command.active {
 		cmd := chatModel.handleCommandKey(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	}
+	if chatModel.forgesView.open && (chatModel.forgesView.form != nil || chatModel.forgesView.deleting != "") {
+		cmd := chatModel.handleForgesKey(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	}
+	if chatModel.reviewPage.open {
+		cmd := chatModel.handleReviewKey(msg)
 		chatModel.layout(false)
 		return chatModel, cmd
 	}
@@ -455,6 +560,16 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		chatModel.layout(false)
 		return chatModel, cmd
 	}
+	if chatModel.forgesView.open {
+		cmd := chatModel.handleForgesKey(msg)
+		chatModel.layout(false)
+		return chatModel, cmd
+	}
+	if direction, separatorKey := separatorDirection(keystroke); separatorKey && chatModel.split() && !chatModel.pane.fullscreen {
+		chatModel.stepSeparator(chatPaneSplit, direction)
+		chatModel.layout(false)
+		return chatModel, nil
+	}
 	if chatModel.paneHasKeys() {
 		return chatModel.handlePaneKey(msg)
 	}
@@ -464,16 +579,19 @@ func (chatModel model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return chatModel, nil
 	}
 	if len(chatModel.permissions) > 0 && (keystroke == "y" || keystroke == "n") {
-		request := chatModel.permissions[0]
-		chatModel.permissions = chatModel.permissions[1:]
-		decision := domain.PermissionDecision{Allow: keystroke == "y"}
-		chatModel.report(chatModel.chat.AnswerPermission(chatModel.ctx, request.RequestID, decision))
+		chatModel.answerPermission(keystroke == "y")
 		chatModel.layout(false)
 		return chatModel, nil
 	}
 	cmd := chatModel.handleNormalKey(keystroke)
 	chatModel.layout(false)
 	return chatModel, cmd
+}
+
+func (chatModel *model) answerPermission(allow bool) {
+	request := chatModel.permissions[0]
+	chatModel.permissions = chatModel.permissions[1:]
+	chatModel.report(chatModel.chat.AnswerPermission(chatModel.ctx, request.RequestID, domain.PermissionDecision{Allow: allow}))
 }
 
 // interruptOrClear stops what runs, else empties the input; quitting is :q.
@@ -612,6 +730,9 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 	case domain.PermissionAsked:
 		chatModel.permissions = append(chatModel.permissions, update.Request)
 		chatModel.syncQuestion()
+		if chatModel.reviewPage.open {
+			chatModel.reviewPage.drawerOpen = true
+		}
 	case domain.ChatWarning:
 		chatModel.transcript.warn(update.Text)
 	case domain.AgentStopped:
@@ -644,11 +765,26 @@ func (chatModel *model) layout(resized bool) {
 		return
 	}
 	following := chatModel.viewport.AtBottom() || resized
-	chatWidth := chatModel.chatContentWidth()
+	chatWidth := chatModel.transcriptWidth()
 	chatModel.input.MaxHeight = chatModel.inputMaxHeight()
-	chatModel.input.SetWidth(max(chatWidth-inputFrameWidth, 1))
-	chatModel.commentInput.SetWidth(max(chatModel.paneWidth()-diffGutterWidth-inputFrameWidth, 1))
+	chatModel.input.SetWidth(max(chatModel.chatContentWidth()-inputFrameWidth, 1))
+	diffWidth := chatModel.paneWidth()
+	if chatModel.reviewPage.open {
+		_, diffWidth = chatModel.reviewWidths()
+	}
+	commentWidth := diffWidth - diffGutterWidth
+	switch {
+	case chatModel.reviewPage.submit != nil:
+		commentWidth = chatModel.width - 2*chatMargin
+	case chatModel.reviewPage.open && chatModel.reviewPage.tab == reviewOverviewTab:
+		commentWidth = chatModel.overviewDetailTextWidth() - diffGutterWidth
+	}
+	chatModel.commentInput.SetWidth(max(commentWidth-inputFrameWidth, 1))
 	transcriptHeight := chatModel.bodyHeight() - chatModel.input.Height() - inputFrameHeight - chatModel.promptHeight()
+	if chatModel.reviewPage.open {
+		// The review page shows the chat's end in its drawer.
+		transcriptHeight = chatModel.drawerHeight() - 1 - chatModel.promptHeight()
+	}
 	chatModel.viewport.SetWidth(chatWidth)
 	chatModel.viewport.SetHeight(max(transcriptHeight, 1))
 	content, itemStarts := chatModel.transcript.render(chatModel.agent, chatWidth, chatModel.spinner.View(), chatModel.markedItem())
@@ -669,7 +805,7 @@ func (chatModel *model) layout(resized bool) {
 	}
 	if missing := chatModel.viewport.Height() - lipgloss.Height(content); missing > 0 {
 		padding := strings.Repeat("\n", missing)
-		if chatModel.showsSplash() {
+		if chatModel.showsSplash() && !chatModel.reviewPage.open {
 			if mascot := splash(chatWidth, missing); mascot != "" {
 				padding = mascot
 			}
@@ -686,6 +822,7 @@ func (chatModel *model) layout(resized bool) {
 	}
 	chatModel.syncPane()
 	chatModel.syncChanges()
+	chatModel.syncReview()
 }
 
 // inputMaxHeight lets the input grow to half the body, then it scrolls.
@@ -736,6 +873,8 @@ func (chatModel model) View() tea.View {
 func (chatModel model) bodyView() string {
 	width, height := chatModel.width, chatModel.bodyHeight()
 	switch {
+	case chatModel.reviewPage.open:
+		return strings.Join(chatModel.reviewLines(width, height), "\n")
 	case chatModel.paneHasKeys() && chatModel.pane.fullscreen:
 		call := chatModel.selectedCall()
 		if call == nil {
@@ -756,6 +895,9 @@ func (chatModel model) bodyView() string {
 		if chatModel.mcpView.open {
 			chatLines = chatModel.mcpLines(chatModel.chatWidth(), height)
 		}
+		if chatModel.forgesView.open {
+			chatLines = chatModel.forgesLines(chatModel.chatWidth(), height)
+		}
 		paneLines := chatModel.paneView(chatModel.paneWidth(), height)
 		separator := dimStyle.Render("│")
 		for index := range chatLines {
@@ -772,6 +914,8 @@ func (chatModel model) bodyView() string {
 		return strings.Join(chatModel.sessionsLines(width, height), "\n")
 	case chatModel.mcpView.open:
 		return strings.Join(chatModel.mcpLines(width, height), "\n")
+	case chatModel.forgesView.open:
+		return strings.Join(chatModel.forgesLines(width, height), "\n")
 	}
 	return chatModel.chatView()
 }
@@ -885,6 +1029,8 @@ func (chatModel model) statusView() string {
 	switch {
 	case chatModel.command.active:
 		keys = []string{"tab complete", "enter run", "esc cancel"}
+	case chatModel.reviewPage.open:
+		keys = chatModel.reviewKeys()
 	case chatModel.inserting && !chatModel.diffPane.review.composing:
 		keys = []string{"esc normal mode", "enter newline", "ctrl+g editor"}
 	case chatModel.usageOpen:
@@ -901,6 +1047,8 @@ func (chatModel model) statusView() string {
 				keys = []string{"paste address", "enter submit", "esc back"}
 			}
 		}
+	case chatModel.forgesView.open:
+		keys = chatModel.forgesKeys()
 	case chatModel.paneHasKeys():
 		keys = chatModel.paneKeys()
 	case chatModel.stopped:
@@ -936,6 +1084,9 @@ func (chatModel model) statusView() string {
 	left := chatModel.modeBadge() + " " + statusStyle.Render(strings.Join(keys, " · "))
 	if chatModel.notice != "" {
 		left = statusBusyStyle.Render(chatModel.notice) + statusStyle.Render(" · ") + left
+	}
+	if note := chatModel.reviewWaitingNote(); note != "" && chatModel.reviewPage.open {
+		left = statusBusyStyle.Render(note) + statusStyle.Render(" · ") + left
 	}
 	if chatModel.paneHasKeys() && len(chatModel.permissions) > 0 {
 		left = statusBusyStyle.Render("permission waiting: shift+tab") + statusStyle.Render(" · ") + left

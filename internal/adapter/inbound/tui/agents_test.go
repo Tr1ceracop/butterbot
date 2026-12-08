@@ -12,7 +12,11 @@ import (
 )
 
 func (chat *fakeChat) Workspace() domain.Workspace {
-	return domain.Workspace{Root: "/work", Repos: []domain.WorkspaceRepo{{Name: "api", Path: "/work/api"}}}
+	repos := chat.repos
+	if repos == nil {
+		repos = []domain.WorkspaceRepo{{Name: "api", Path: "/work/api"}}
+	}
+	return domain.Workspace{Root: "/work", Repos: repos}
 }
 
 func agentCall(id, agentType, description string, background bool) domain.ChatUpdate {

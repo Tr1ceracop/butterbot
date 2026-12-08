@@ -66,6 +66,7 @@ var (
 	statusStyle, statusBusyStyle, promptStyle, inputBoxStyle       lipgloss.Style
 	normalModeStyle, insertModeStyle, commandModeStyle             lipgloss.Style
 	ghostStyle, colonStyle, commandBoxStyle, focusedInputBoxStyle  lipgloss.Style
+	commentBorderStyle                                             lipgloss.Style
 )
 
 func init() { applyTheme(Theme{}) }
@@ -97,6 +98,7 @@ func applyTheme(theme Theme) {
 	quoteStyle = lipgloss.NewStyle().Foreground(success)
 	subagentStyle = lipgloss.NewStyle().Foreground(accentAlt)
 	cardStyle = frame.BorderForeground(border)
+	commentBorderStyle = lipgloss.NewStyle().Foreground(border)
 	cardTitleStyle = lipgloss.NewStyle().Bold(true).Foreground(accentAlt)
 	sentPromptStyle = lipgloss.NewStyle().
 		Background(headerBg).

@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -74,5 +75,30 @@ Please keep it short.
 	}
 	if got := RenderForAgent(nil, "just text"); got != "just text\n" {
 		t.Errorf("text only %q", got)
+	}
+}
+
+func TestRenderForAgentNamesTheReviewedCommits(t *testing.T) {
+	onCommit, _ := NewReviewComment(reviewedFile, 0, "", 2, 2, "Why?")
+	onCommit.Commits = CommitRange{From: "aaa", To: "bbb", Single: true}
+	onBranch, _ := NewReviewComment(reviewedFile, 0, "", 2, 2, "Why?")
+	onBranch.Commits = CommitRange{From: "base", To: "head"}
+
+	for _, test := range []struct {
+		comment ReviewComment
+		want    string
+	}{
+		{onCommit, `<review_comment repo="api" file="x.go" lines="42" commit="bbb">`},
+		{onBranch, `<review_comment repo="api" file="x.go" lines="42" range="base..head">`},
+	} {
+		rendered := RenderForAgent([]ReviewComment{test.comment}, "")
+		if opening, _, _ := strings.Cut(rendered, "\n"); opening != test.want {
+			t.Errorf("opening %q, want %q", opening, test.want)
+		}
+	}
+	for _, attribute := range []string{"commit", "range", "git"} {
+		if !strings.Contains(ReviewPrompt, attribute) {
+			t.Errorf("the prompt does not explain %s", attribute)
+		}
 	}
 }

@@ -61,36 +61,6 @@ func isRepoRoot(ctx context.Context, dir string) bool {
 	return err == nil && topLevel != "" && sameDir(topLevel, dir)
 }
 
-// MergeBase diffs an unborn HEAD against the empty tree, so a fresh repo
-// shows all its files as added.
-func (source *WorkspaceSource) MergeBase(ctx context.Context, repo domain.WorkspaceRepo) (string, error) {
-	if born, _ := gitexec.Succeeds(ctx, repo.Path, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"); !born {
-		emptyTree, err := gitexec.Run(ctx, repo.Path, "hash-object", "-t", "tree", os.DevNull)
-		return emptyTree, err
-	}
-	defaultBranch, err := defaultBranch(ctx, repo.Path)
-	if err != nil {
-		return "", err
-	}
-	return gitexec.Run(ctx, repo.Path, "merge-base", "HEAD", defaultBranch)
-}
-
-func defaultBranch(ctx context.Context, repoPath string) (string, error) {
-	if originHead, err := gitexec.Run(ctx, repoPath, "symbolic-ref", "--short", "--quiet", "refs/remotes/origin/HEAD"); err == nil && originHead != "" {
-		return originHead, nil
-	}
-	for _, candidate := range []string{"main", "master"} {
-		exists, err := gitexec.Succeeds(ctx, repoPath, "rev-parse", "--verify", "--quiet", "refs/heads/"+candidate+"^{commit}")
-		if err != nil {
-			return "", err
-		}
-		if exists {
-			return candidate, nil
-		}
-	}
-	return "", fmt.Errorf("%s: %w", repoPath, domain.ErrNoDefaultBranch)
-}
-
 func sameDir(left, right string) bool {
 	leftInfo, leftErr := os.Stat(left)
 	rightInfo, rightErr := os.Stat(right)

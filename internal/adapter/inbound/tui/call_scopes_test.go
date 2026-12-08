@@ -116,7 +116,7 @@ func TestDOnAToolCallOpensItsChanges(t *testing.T) {
 
 func TestToolCallScopeStepsThroughChangingCalls(t *testing.T) {
 	chat := &fakeChat{}
-	chatModel := pressAndRun(t, snapshotsModel(t, chat), command("changes"), letter('t'), letter('t'))
+	chatModel := pressAndRun(t, snapshotsModel(t, chat), command("changes"), letter('t'))
 	if bar := tabBar(t, chatModel); !strings.Contains(bar, "Edit api/v.go (live)") {
 		t.Errorf("tool call scope starts at the newest call: %q", bar)
 	}
@@ -140,7 +140,7 @@ func TestToolCallScopeStepsThroughChangingCalls(t *testing.T) {
 
 func TestOverlapNote(t *testing.T) {
 	chat := &fakeChat{}
-	chatModel := pressAndRun(t, snapshotsModel(t, chat), command("changes"), letter('t'), letter('t'), letter('['))
+	chatModel := pressAndRun(t, snapshotsModel(t, chat), command("changes"), letter('t'), letter('['))
 	if chatModel.diffPane.scope.toolUseID != "e3" {
 		t.Fatalf("on %s", chatModel.diffPane.scope.toolUseID)
 	}
@@ -168,7 +168,7 @@ func TestStepsConflictReadsAsAdvice(t *testing.T) {
 	chat := &fakeChat{}
 	chatModel := snapshotsModel(t, chat)
 	chat.callErrors = map[port.DiffScope]error{agentScope("a1"): &domain.StepsConflictError{Repo: "api", Paths: []string{"y.go"}}}
-	chatModel = pressAndRun(t, chatModel, command("changes"), letter('t'), letter('t'), letter('t'), letter(']'))
+	chatModel = pressAndRun(t, chatModel, command("changes"), letter('t'), letter('t'), letter(']'))
 	view := strings.Join(strings.Fields(plainView(chatModel)), " ")
 	assertContains(t, view, "changes to y.go in api overlap other changes", "Step through its tool calls instead")
 	if strings.Contains(view, "diff:") {
@@ -217,11 +217,11 @@ func TestLiveScopesReload(t *testing.T) {
 	chat.running = 0
 	chatModel = pressAndRun(t, chatModel, command("changes"))
 	if !chatModel.diffPane.ticking {
-		t.Error("no tick for the branch")
+		t.Error("no tick for the latest turn")
 	}
 	chatModel = applyAndRun(t, chatModel, snapshotFinished("e2", "a4"))
-	if fmt.Sprint(chat.diffRequests) != "[0 0]" {
-		t.Errorf("requests %v: a finished edit does not reload the branch", chat.diffRequests)
+	if fmt.Sprint(chat.diffRequests) != "[2 2]" {
+		t.Errorf("requests %v: a finished edit does not reload the latest turn", chat.diffRequests)
 	}
 
 	updated, cmd := chatModel.Update(liveTickMsg{})
@@ -230,11 +230,11 @@ func TestLiveScopesReload(t *testing.T) {
 		t.Errorf("a reload hides the diff:\n%s", plainView(chatModel))
 	}
 	chatModel = runCmd(t, chatModel, cmd)
-	if fmt.Sprint(chat.diffRequests) != "[0 0 0]" || !chatModel.diffPane.ticking {
+	if fmt.Sprint(chat.diffRequests) != "[2 2 2]" || !chatModel.diffPane.ticking {
 		t.Errorf("requests %v, ticking %v", chat.diffRequests, chatModel.diffPane.ticking)
 	}
 
-	chatModel = pressAndRun(t, chatModel, letter('t'), letter('t'))
+	chatModel = pressAndRun(t, chatModel, letter('t'))
 	chatModel = pressAndRun(t, chatModel, letter('['))
 	updated, cmd = chatModel.Update(liveTickMsg{})
 	chatModel = runCmd(t, updated.(model), cmd)
@@ -254,11 +254,11 @@ func TestNoReloadUnderASelection(t *testing.T) {
 	chatModel = applyAndRun(t, chatModel, snapshotFinished("e9", "a9"))
 	updated, cmd := chatModel.Update(liveTickMsg{})
 	chatModel = runCmd(t, updated.(model), cmd)
-	if fmt.Sprint(chat.diffRequests) != "[0]" || !chatModel.diffPane.review.selecting {
+	if fmt.Sprint(chat.diffRequests) != "[2]" || !chatModel.diffPane.review.selecting {
 		t.Errorf("requests %v under a selection", chat.diffRequests)
 	}
 	chatModel = pressAndRun(t, chatModel, escKey)
-	if fmt.Sprint(chat.diffRequests) != "[0 0]" {
+	if fmt.Sprint(chat.diffRequests) != "[2 2]" {
 		t.Errorf("requests %v: no reload once the selection ended", chat.diffRequests)
 	}
 	if chatModel.diffPane.linesFocused != true {
@@ -272,7 +272,7 @@ func TestReloadUnderwayWhenASelectionStartsWaits(t *testing.T) {
 	updated, reload := chatModel.Update(liveTickMsg{})
 	chatModel = updated.(model)
 	chatModel = pressAndRun(t, chatModel, enterKey, letter('v'))
-	chat.diffs[0] = []domain.RenderedDiff{renderedOf("later", zTs)}
+	chat.diffs[2] = []domain.RenderedDiff{renderedOf("later", zTs)}
 	chatModel = runCmd(t, chatModel, reload)
 	if !strings.Contains(plainView(chatModel), "x.go") {
 		t.Fatalf("the diff changed under the selection:\n%s", plainView(chatModel))
@@ -286,7 +286,7 @@ func TestReloadUnderwayWhenASelectionStartsWaits(t *testing.T) {
 func TestRunningTurnFollowsAndPinsUnderSelection(t *testing.T) {
 	chat := changesChat()
 	chat.diffs[3] = []domain.RenderedDiff{renderedOf("now", zTs)}
-	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"), letter('t'))
+	chatModel := pressAndRun(t, resized(newTestModel(chat), 160, 40), command("changes"))
 	chat.running = 3
 	chatModel = applyAndRun(t, chatModel, domain.TurnStarted{Index: 3})
 	if bar := tabBar(t, chatModel); !strings.Contains(bar, "turn 3 of 3 (live)") {

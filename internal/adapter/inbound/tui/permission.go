@@ -43,7 +43,7 @@ func (chatModel model) permissionView() string {
 		return ""
 	}
 	request := chatModel.permissions[0]
-	boxWidth := max(chatModel.chatContentWidth(), 20)
+	boxWidth := max(chatModel.transcriptWidth(), 20)
 	if questions := chatModel.shownQuestions(); questions != nil {
 		// The box's border and padding take four cells.
 		return promptStyle.Width(boxWidth).Render(strings.Join(chatModel.questionLines(questions, boxWidth-4), "\n"))

@@ -30,6 +30,15 @@ type Options struct {
 	ListSessions func() ([]domain.SessionSummary, error)
 	// OpenSessions starts with :sessions open.
 	OpenSessions bool
+	// Review is what :review shows; nil offers no review.
+	Review port.Review
+	// OpenReview starts with :review open, on ReviewRepo when it is set.
+	OpenReview bool
+	ReviewRepo string
+	// Forges is what :forges edits; nil offers no forges.
+	Forges port.ForgeSettings
+	// OpenForges starts with :forges open.
+	OpenForges bool
 }
 
 // Run shows the chat until the user quits or switches sessions, then

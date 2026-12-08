@@ -63,7 +63,7 @@ func invokeWith(t *testing.T, chat *recordingChat, terminal bool, args ...string
 		result.settings = settings
 		result.opened = true
 		return chat, nil
-	}, listNoSessions, Build{Version: "v1.2.3"}, []string{"claude", "other"})
+	}, nil, nil, listNoSessions, Build{Version: "v1.2.3"}, []string{"claude", "other"})
 	command.SetArgs(args)
 	command.SilenceErrors = true
 	result.err = command.ExecuteContext(context.Background())

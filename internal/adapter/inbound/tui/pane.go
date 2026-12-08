@@ -73,7 +73,7 @@ func (chatModel model) split() bool {
 
 func (chatModel model) chatWidth() int {
 	if chatModel.split() {
-		return chatModel.width / 2
+		return chatModel.splitLeftWidth(chatPaneSplit, chatModel.width, chatModel.width/2)
 	}
 	return chatModel.width
 }

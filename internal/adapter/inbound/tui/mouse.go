@@ -53,7 +53,7 @@ func (chatModel model) pointerAt(column, row int) pointer {
 
 func (chatModel model) chatPointer(column, bodyRow int) pointer {
 	switch {
-	case chatModel.usageOpen, chatModel.modelChoice.open, chatModel.sessionChoice.open, chatModel.mcpView.open:
+	case chatModel.usageOpen, chatModel.modelChoice.open, chatModel.sessionChoice.open, chatModel.mcpView.open, chatModel.forgesView.open:
 		return pointer{}
 	case bodyRow < chatModel.viewport.Height():
 		return pointer{area: transcriptArea, column: column, row: bodyRow}
@@ -128,6 +128,9 @@ func (chatModel model) paneRegionAt(row int) (paneRegion, int) {
 
 func (chatModel *model) click(column, row int) {
 	chatModel.notice = ""
+	if chatModel.reviewPage.open {
+		return
+	}
 	target := chatModel.pointerAt(column, row)
 	switch target.area {
 	case transcriptArea:
@@ -265,6 +268,17 @@ func (chatModel *model) wheel(column, row int, button tea.MouseButton) {
 	case tea.MouseWheelDown:
 		delta = 1
 	default:
+		return
+	}
+	if chatModel.reviewPage.open {
+		switch {
+		case chatModel.wheelDrawer(row, delta):
+		case chatModel.reviewPage.tab == reviewOverviewTab && chatModel.reviewPage.review != nil:
+			chatModel.wheelOverview(column, delta)
+		default:
+			chatModel.scrollReview(delta * wheelLines)
+		}
+		chatModel.layout(false)
 		return
 	}
 	target := chatModel.pointerAt(column, row)

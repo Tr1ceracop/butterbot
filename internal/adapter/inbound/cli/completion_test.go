@@ -28,7 +28,7 @@ func complete(t *testing.T, args ...string) (lines []string, listedFor []Setting
 	command := New(func(context.Context, Settings) (port.Chat, error) {
 		t.Error("completion opened a chat")
 		return nil, errStop
-	}, listSessions, Build{}, []string{"claude"})
+	}, nil, nil, listSessions, Build{}, []string{"claude"})
 	var output bytes.Buffer
 	command.SetOut(&output)
 	command.SetErr(io.Discard)
@@ -68,7 +68,7 @@ func TestOnlySessionFlagCompletesSessions(t *testing.T) {
 
 func TestCompletionPrintsScripts(t *testing.T) {
 	for _, shell := range []string{"bash", "zsh", "fish"} {
-		command := New(nil, listNoSessions, Build{}, []string{"claude"})
+		command := New(nil, nil, nil, listNoSessions, Build{}, []string{"claude"})
 		var output bytes.Buffer
 		command.SetOut(&output)
 		command.SetArgs([]string{"completion", shell})

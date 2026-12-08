@@ -69,7 +69,7 @@ func (agent *scriptedAgent) Close() error {
 
 func (agent *scriptedAgent) Kill() error { return agent.Close() }
 
-func TestChatRendersTurnAndBranchDiffs(t *testing.T) {
+func TestChatRendersTurnDiffs(t *testing.T) {
 	isolateGitConfig(t)
 	ctx := context.Background()
 	root := resolvedTempDir(t)
@@ -97,13 +97,8 @@ func TestChatRendersTurnAndBranchDiffs(t *testing.T) {
 	if got := diffSummary(turnFiles); !reflect.DeepEqual(got, []string{"keep.txt -4,+vier"}) {
 		t.Errorf("turn diff %v", got)
 	}
-	branchFiles := assertRenderedMatchesDiff(t, chat, port.DiffScope{})
-	if got := diffSummary(branchFiles); !reflect.DeepEqual(got, []string{"early.txt +before the chat", "keep.txt -4,+vier"}) {
-		t.Errorf("branch diff %v", got)
-	}
-
-	oneFile, err := chat.RenderDiff(ctx, port.DiffScope{}, port.DiffTarget{Repo: repoName, Path: "early.txt"})
-	if err != nil || len(oneFile) != 1 || len(oneFile[0].Files) != 1 || oneFile[0].Files[0].Path() != "early.txt" {
+	oneFile, err := chat.RenderDiff(ctx, port.DiffScope{Kind: port.ScopeTurn, Turn: 1}, port.DiffTarget{Repo: repoName, Path: "keep.txt"})
+	if err != nil || len(oneFile) != 1 || len(oneFile[0].Files) != 1 || oneFile[0].Files[0].Path() != "keep.txt" {
 		t.Errorf("one file %+v, %v", oneFile, err)
 	}
 

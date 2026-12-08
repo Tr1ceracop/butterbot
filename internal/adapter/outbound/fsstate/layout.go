@@ -1,5 +1,5 @@
 // Package fsstate keeps butterbot's state on disk: where the state directory
-// is, and the session logs in it.
+// is, and the session logs and review drafts in it.
 package fsstate
 
 import (
@@ -33,6 +33,12 @@ type Layout struct {
 }
 
 func (layout Layout) SnapshotsDir() string { return filepath.Join(layout.StateDir, "snapshots") }
+
+// DraftsDir holds the review drafts kept on this machine, per workspace
+// like the sessions.
+func (layout Layout) DraftsDir() string {
+	return filepath.Join(layout.StateDir, "drafts", layout.WorkspaceKey())
+}
 
 // SessionsDir is per workspace, so resuming the newest session never picks
 // up another workspace's session from a shared state directory.

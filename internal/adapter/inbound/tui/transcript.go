@@ -3,6 +3,7 @@ package tui
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -107,6 +108,30 @@ func (transcript *transcript) add(entry domain.ChatEntry) {
 		}
 		transcript.agentIDs[entry.ToolUseID] = entry.AgentID
 	}
+}
+
+// answerTo is the agent's last reply after comment was sent, before the
+// next message; "" while there is none.
+func (transcript transcript) answerTo(comment domain.ReviewComment) string {
+	sameComment := func(sent domain.ReviewComment) bool {
+		return sent.Repo == comment.Repo && sent.Path == comment.Path && sent.Body == comment.Body && sent.Commits == comment.Commits
+	}
+	for index := len(transcript.items) - 1; index >= 0; index-- {
+		if transcript.items[index].kind != commentsItem || !slices.ContainsFunc(transcript.items[index].comments, sameComment) {
+			continue
+		}
+		answer := ""
+		for _, later := range transcript.items[index+1:] {
+			switch later.kind {
+			case replyItem:
+				answer = later.text
+			case userItem, commentsItem:
+				return answer
+			}
+		}
+		return answer
+	}
+	return ""
 }
 
 func (transcript *transcript) updateTask(task domain.Task) {
@@ -410,8 +435,13 @@ func renderCommentCard(comment domain.ReviewComment, width int) string {
 	} else if removedLines != "" {
 		location += ":-" + removedLines
 	}
-	if comment.Turn > 0 {
+	switch commits := comment.Commits; {
+	case comment.Turn > 0:
 		location += dimStyle.Render(fmt.Sprintf(" (turn %d)", comment.Turn))
+	case commits.Single:
+		location += dimStyle.Render(" (commit " + shortSHA(commits.To) + ")")
+	case commits.To != "":
+		location += dimStyle.Render(" (" + shortSHA(commits.From) + ".." + shortSHA(commits.To) + ")")
 	}
 	innerWidth := max(width-4, 16)
 	lines := []string{cardTitleStyle.Render(location)}

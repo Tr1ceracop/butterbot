@@ -25,12 +25,9 @@ type ChatOptions struct {
 type DiffScopeKind int
 
 const (
-	// ScopeBranch is everything since the workspace's branches left their
-	// default branches, up to now.
-	ScopeBranch DiffScopeKind = iota
 	// ScopeTurn runs from the turn's start to the next turn's start, or to
 	// now for the latest turn.
-	ScopeTurn
+	ScopeTurn DiffScopeKind = iota
 	// ScopeToolCall runs from the call's start to its end, or to now while
 	// it runs.
 	ScopeToolCall

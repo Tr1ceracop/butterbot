@@ -54,6 +54,8 @@ type fakeChat struct {
 	signIn        domain.MCPSignIn
 	redirects     []string
 	sessionID     string
+	// repos replaces the workspace's one repo, api.
+	repos []domain.WorkspaceRepo
 }
 
 func (chat *fakeChat) RenderChange(_ context.Context, change domain.FileChange) (domain.RenderedDiff, error) {
