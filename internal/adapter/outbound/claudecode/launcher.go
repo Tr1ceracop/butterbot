@@ -37,7 +37,7 @@ func NewLauncher(spawner port.ProcessSpawner, command, killCommand []string) *La
 }
 
 func (launcher *Launcher) Capabilities() domain.AgentCapabilities {
-	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: true, MidTurnMessages: true, ModelChoice: true, MCPServers: true}
+	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: true, MidTurnMessages: true, ModelChoice: true, MCPServers: true, ReviewTools: true}
 }
 
 func (launcher *Launcher) Launch(ctx context.Context, dir string, launch domain.AgentLaunch) (port.AgentSession, error) {
@@ -68,8 +68,13 @@ func launchFlags(launch domain.AgentLaunch) []string {
 	} else {
 		flags = append(flags, "--permission-prompt-tool", "stdio")
 	}
-	if launch.SystemPrompt != "" {
-		flags = append(flags, "--append-system-prompt", launch.SystemPrompt)
+	systemPrompt := launch.SystemPrompt
+	if launch.ReviewTools && !launch.ReadOnly {
+		flags = append(flags, "--mcp-config", reviewMCPConfig, "--allowedTools", strings.Join(reviewToolNames(), ","))
+		systemPrompt = strings.TrimSpace(systemPrompt + "\n\n" + reviewPrompt())
+	}
+	if systemPrompt != "" {
+		flags = append(flags, "--append-system-prompt", systemPrompt)
 	}
 	if launch.ResumeSessionID != "" {
 		flags = append(flags, "--resume", launch.ResumeSessionID)

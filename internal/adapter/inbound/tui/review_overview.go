@@ -802,8 +802,5 @@ func (chatModel model) overviewKeys(keys []string) []string {
 		return append(append(lineKeys, keys...), "ctrl+d/u page", "2 changes", "r reload", "tab list", "esc list")
 	}
 	listKeys := []string{"tab detail", "ctrl+d/u scroll", "2 changes", "r reload", "esc back"}
-	if page.drawerOpen {
-		listKeys = slices.DeleteFunc(listKeys, func(key string) bool { return key == "ctrl+d/u scroll" })
-	}
 	return append(append(lineKeys, keys...), listKeys...)
 }

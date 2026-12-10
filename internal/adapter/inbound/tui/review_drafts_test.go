@@ -234,11 +234,11 @@ func TestReviewAdoptsTheAgentsAnswerAsDraft(t *testing.T) {
 	}
 
 	comment := chat.reviews[0][0]
-	comment.ID = "c1-1"
+	comment.ID = "c1"
 	chatModel = apply(chatModel, domain.EntryAdded{Entry: domain.UserComments{Comments: []domain.ReviewComment{comment}}},
-		domain.EntryAdded{Entry: domain.AgentReply{Text: "Let me look."}},
-		domain.EntryAdded{Entry: domain.AgentReply{Text: "Because **x** needs it."}})
-	chatModel = pressAndRun(t, chatModel, letter('['), letter('A'))
+		domain.EntryAdded{Entry: domain.ThreadReplied{ThreadID: "c1", Body: "Let me look."}},
+		domain.EntryAdded{Entry: domain.ThreadReplied{ThreadID: "c1", Body: "Because **x** needs it."}})
+	chatModel = pressAndRun(t, chatModel, letter('A'))
 	if chatModel.commentInput.Value() != "Because **x** needs it." || chatModel.reviewPage.commit != "" {
 		t.Fatalf("editor holds %q on range %q", chatModel.commentInput.Value(), chatModel.reviewPage.commit)
 	}
@@ -252,7 +252,7 @@ func TestReviewAdoptsTheAgentsAnswerAsDraft(t *testing.T) {
 	chatModel = pressAndRun(t, chatModel, letter(']'), letter(']'), letter('l'), letter('c'))
 	chatModel = typeText(t, chatModel, "and here?")
 	chatModel = pressAndRun(t, chatModel, enterKey, letter('A'))
-	if chatModel.notice != "the comment was on a commit: MR drafts only on All changes" {
+	if chatModel.notice != "MR drafts only on All changes" {
 		t.Errorf("A on a commit's comment: notice %q", chatModel.notice)
 	}
 }

@@ -126,8 +126,11 @@ type model struct {
 	openURL func(url string) error
 	// diffs caches the Changes tab's loads and commented its marked lines;
 	// like changes, shared by copies and written only by Update.
-	diffs        map[diffKey]*loadedDiff
-	commented    map[lineMark]commentMark
+	diffs     map[diffKey]*loadedDiff
+	commented map[lineMark]commentMark
+	// unlogged are the comments and replies sent to the agent that the
+	// log does not hold yet.
+	unlogged     []domain.ReviewComment
 	commentInput textarea.Model
 	// agent is the agent whose view the window shows, "" for the main one.
 	agent string
@@ -419,7 +422,8 @@ func (chatModel model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				chatModel.layout(false)
 				return chatModel, nil
 			}
-			chatModel.click(msg.X, msg.Y)
+			cmd := chatModel.click(msg.X, msg.Y)
+			return chatModel, cmd
 		}
 		return chatModel, nil
 	case tea.MouseMotionMsg:
@@ -698,6 +702,7 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 			}
 		case domain.UserComments:
 			chatModel.markComments(entry.Comments)
+			chatModel.commentsLogged(entry.Comments)
 		}
 		chatModel.transcript.add(update.Entry)
 	case domain.ReplyStreamed:
@@ -730,9 +735,6 @@ func (chatModel *model) apply(update domain.ChatUpdate) {
 	case domain.PermissionAsked:
 		chatModel.permissions = append(chatModel.permissions, update.Request)
 		chatModel.syncQuestion()
-		if chatModel.reviewPage.open {
-			chatModel.reviewPage.drawerOpen = true
-		}
 	case domain.ChatWarning:
 		chatModel.transcript.warn(update.Text)
 	case domain.AgentStopped:
@@ -769,7 +771,10 @@ func (chatModel *model) layout(resized bool) {
 	chatModel.input.MaxHeight = chatModel.inputMaxHeight()
 	chatModel.input.SetWidth(max(chatModel.chatContentWidth()-inputFrameWidth, 1))
 	diffWidth := chatModel.paneWidth()
-	if chatModel.reviewPage.open {
+	switch {
+	case chatModel.reviewPage.threadPane.open:
+		_, diffWidth = chatModel.threadPaneWidths()
+	case chatModel.reviewPage.open:
 		_, diffWidth = chatModel.reviewWidths()
 	}
 	commentWidth := diffWidth - diffGutterWidth
@@ -781,10 +786,6 @@ func (chatModel *model) layout(resized bool) {
 	}
 	chatModel.commentInput.SetWidth(max(commentWidth-inputFrameWidth, 1))
 	transcriptHeight := chatModel.bodyHeight() - chatModel.input.Height() - inputFrameHeight - chatModel.promptHeight()
-	if chatModel.reviewPage.open {
-		// The review page shows the chat's end in its drawer.
-		transcriptHeight = chatModel.drawerHeight() - 1 - chatModel.promptHeight()
-	}
 	chatModel.viewport.SetWidth(chatWidth)
 	chatModel.viewport.SetHeight(max(transcriptHeight, 1))
 	content, itemStarts := chatModel.transcript.render(chatModel.agent, chatWidth, chatModel.spinner.View(), chatModel.markedItem())
@@ -822,7 +823,15 @@ func (chatModel *model) layout(resized bool) {
 	}
 	chatModel.syncPane()
 	chatModel.syncChanges()
+	if chatModel.diffPane.jump != nil {
+		chatModel.applyChangesJump()
+		chatModel.syncChanges()
+	}
 	chatModel.syncReview()
+	if chatModel.reviewPage.jump != nil {
+		chatModel.applyReviewJump()
+		chatModel.syncReview()
+	}
 }
 
 // inputMaxHeight lets the input grow to half the body, then it scrolls.

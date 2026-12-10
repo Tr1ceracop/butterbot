@@ -23,6 +23,9 @@ type AgentSession interface {
 	// Interrupt stops the current turn; the session stays usable.
 	Interrupt(ctx context.Context) error
 	AnswerPermission(ctx context.Context, requestID string, decision domain.PermissionDecision) error
+	// AnswerReviewTool answers a domain.ReviewToolCalled; needs the
+	// ReviewTools capability.
+	AnswerReviewTool(ctx context.Context, callID string, answer domain.ReviewToolAnswer) error
 	// Models lists the models SetModel takes; needs the ModelChoice
 	// capability.
 	Models(ctx context.Context) ([]domain.AgentModel, error)

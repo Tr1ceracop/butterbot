@@ -44,6 +44,11 @@ func (chat *fakeChat) FilePath(_ port.DiffScope, target port.DiffTarget) (string
 	return filepath.Join(chat.workspaceRoot, target.Repo, target.Path), nil
 }
 
+func (chat *fakeChat) ReplyToThread(_ context.Context, threadID, body string) error {
+	chat.threadReplies = append(chat.threadReplies, threadID+": "+body)
+	return nil
+}
+
 func (chat *fakeChat) SendReview(_ context.Context, comments []domain.ReviewComment, text string) error {
 	chat.reviews = append(chat.reviews, comments)
 	return nil
@@ -355,7 +360,9 @@ func TestCommentOnSelectedLines(t *testing.T) {
 
 	comment.ID = "c3-1"
 	chatModel = apply(chatModel, domain.EntryAdded{Entry: domain.UserComments{Comments: []domain.ReviewComment{comment}}})
-	assertContains(t, plainView(chatModel), "api/x.go:2-3 (turn 2)", "explain these lines")
+	view = plainView(chatModel)
+	assertContains(t, view, "● c3-1 api/x.go:2-3 · explain these lines", "R reply")
+	assertInOrder(t, view, "+more", "┄┄┄", "you · c3-1", "explain these lines", "waiting for the agent")
 }
 
 func TestCommentEdgeCases(t *testing.T) {

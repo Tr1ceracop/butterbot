@@ -42,6 +42,8 @@ type pendingComment struct {
 	draft   bool
 	draftID string
 	drafted domain.DraftComment
+	// threadID is the thread with the agent a reply goes to.
+	threadID string
 }
 
 // draftComment is the MR draft the editor saves: the edited draft's or
@@ -203,6 +205,9 @@ func (chatModel *model) sendComment(body string) tea.Cmd {
 	if pending.draft {
 		return chatModel.saveDraft(body)
 	}
+	if pending.threadID != "" {
+		return chatModel.sendThreadReply(body)
+	}
 	// Comments always go to the main agent, which has to know whose edit
 	// they are about, and the ID to message that subagent.
 	if call := chatModel.transcript.agentCall(pending.agent); call != nil {
@@ -227,12 +232,9 @@ func (chatModel *model) sendComment(body string) tea.Cmd {
 	}
 	chatModel.awaitingTurn = true
 	chatModel.markComments([]domain.ReviewComment{comment})
+	chatModel.unlogged = append(chatModel.unlogged, comment)
 	chatModel.dropComment(selection)
 	chatModel.notice = "comment sent"
-	if chatModel.reviewPage.open {
-		chatModel.reviewPage.drawerOpen = true
-		chatModel.reviewPage.asked = &askedComment{comment: comment, file: pending.file, from: pending.from, to: pending.to}
-	}
 	return nil
 }
 
@@ -251,6 +253,8 @@ func (chatModel *model) commentEditorLines(width int) []string {
 		if pending.draftID != "" {
 			title = "edit " + title
 		}
+	} else if pending.threadID != "" {
+		title = "reply to " + pending.threadID
 	} else if comment, err := pending.comment(""); err == nil {
 		newLines, removedLines := comment.LineRanges()
 		if newLines != "" {

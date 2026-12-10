@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -157,6 +158,11 @@ func (chatModel model) reviewMarker(marks map[threadAnchor]commentMark, file dom
 	}
 	line := file.Hunks[row.Hunk].Lines[row.Line]
 	mark := chatModel.commented[markOf(file.Repo, file.Path(), line)]
+	for _, view := range chatModel.reviewThreadViews() {
+		if view.thread.ByAgent() && threadCovers(view.thread, file.Repo, file.Path(), line) {
+			mark = max(mark, agentRangeMark)
+		}
+	}
 	if line.Kind != domain.LineAdded && (unified || !right) {
 		mark = max(mark, marks[threadAnchor{path: file.Path(), side: domain.SideOld, line: line.OldNo}])
 		if file.OldPath != "" && file.OldPath != file.Path() {
@@ -210,10 +216,11 @@ func (layout reviewLayout) position(unifiedRow int) int {
 func (chatModel model) reviewLayout() reviewLayout {
 	page := chatModel.reviewPage
 	rows, file := page.shownRows()
-	_, width := chatModel.reviewWidths()
+	width := chatModel.reviewDiffWidth()
 	anchored := page.anchoredThreads()
 	drafts := page.draftAnchors()
 	replies := page.replyDrafts()
+	agentThreads := placeThreads(chatModel.hoveredAgentThreads(file, rows), file, rows)
 	layout := reviewLayout{sideBySide: page.sideBySide}
 	addLines := func(lines []string, indent int) {
 		margin := strings.Repeat(" ", indent)
@@ -233,6 +240,9 @@ func (chatModel model) reviewLayout() reviewLayout {
 			}
 			for _, draft := range rowAnchored(drafts, file, row) {
 				addLines(page.renderDraft(draft, max(width-threadIndent, 1)), threadIndent)
+			}
+			for _, view := range agentThreads.after[index] {
+				addLines(chatModel.agentThreadLines(view, max(width-threadIndent, 1)), threadIndent)
 			}
 		}
 		return layout
@@ -272,6 +282,16 @@ func (chatModel model) reviewLayout() reviewLayout {
 		for _, draft := range rowDrafts {
 			addInColumn(draft.Comment.Side, func(width int) []string { return page.renderDraft(draft, width) })
 		}
+		var rowViews []threadView
+		if splitRow.left >= 0 {
+			rowViews = agentThreads.after[splitRow.left]
+		}
+		if splitRow.right >= 0 && splitRow.right != splitRow.left {
+			rowViews = append(slices.Clone(rowViews), agentThreads.after[splitRow.right]...)
+		}
+		for _, view := range rowViews {
+			addInColumn(threadSide(view.thread), func(width int) []string { return chatModel.agentThreadLines(view, width) })
+		}
 	}
 	return layout
 }
@@ -301,6 +321,30 @@ func (page reviewPage) renderThread(thread domain.Thread, width int) []string {
 		lines = discussionFrames(thread.Comments, badges, width)
 	}
 	if page.threadLines != nil {
+		page.threadLines[key] = lines
+	}
+	return lines
+}
+
+// agentThreadLines are a thread with the agent and, while it is waited
+// for, its spinner line, which changes on every tick and is not cached.
+func (chatModel model) agentThreadLines(view threadView, width int) []string {
+	lines := chatModel.reviewPage.renderAgentThread(view, width)
+	if waiting := chatModel.waitingLines(view, width); len(waiting) > 0 {
+		return append(slices.Clone(lines), waiting...)
+	}
+	return lines
+}
+
+// renderAgentThread draws a thread with the agent, once per state and width.
+func (page reviewPage) renderAgentThread(view threadView, width int) []string {
+	thread := view.thread
+	key := threadLinesKey{id: fmt.Sprintf("agent\x00%s\x00%d\x00%d\x00%t\x00%s", thread.ID, len(thread.Messages), view.queued, thread.Resolved, thread.Path), width: width}
+	if cached, known := page.threadLines[key]; known && thread.ID != "" {
+		return cached
+	}
+	lines := renderThreadView(view, width)
+	if page.threadLines != nil && thread.ID != "" {
 		page.threadLines[key] = lines
 	}
 	return lines

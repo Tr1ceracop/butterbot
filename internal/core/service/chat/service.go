@@ -103,6 +103,7 @@ func (service *Service) Open(ctx context.Context, options port.ChatOptions) (por
 		ResumeSessionID: claim.sessionID,
 		SkipPermissions: options.Yolo,
 		SystemPrompt:    domain.SystemPrompt,
+		ReviewTools:     capabilities.ReviewTools,
 		ExtraArgs:       options.AgentArgs,
 	})
 	if err != nil {

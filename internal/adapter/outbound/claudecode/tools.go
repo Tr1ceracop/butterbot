@@ -9,7 +9,10 @@ import (
 
 // ToolKind maps a Claude Code tool name to its kind.
 func ToolKind(toolName string) domain.ToolKind {
-	if _, _, isMCP := mcpTool(toolName); isMCP {
+	if server, _, isMCP := mcpTool(toolName); isMCP {
+		if server == reviewServer {
+			return domain.ToolReview
+		}
 		return domain.ToolMCP
 	}
 	switch toolName {

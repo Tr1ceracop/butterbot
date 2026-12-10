@@ -80,7 +80,7 @@ func (chatModel model) separatorAt(column, row int) (splitID, bool) {
 	}
 	page := chatModel.reviewPage
 	if page.open {
-		if page.review == nil || page.choosing || page.submit != nil || page.picker != nil {
+		if page.review == nil || page.choosing || page.submit != nil || page.picker != nil || (page.threadPane.open && page.tab == reviewChangesTab) {
 			return 0, false
 		}
 		pageRow := bodyRow - reviewHeaderHeight

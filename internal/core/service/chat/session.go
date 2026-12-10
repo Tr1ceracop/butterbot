@@ -36,6 +36,7 @@ type session struct {
 	turns         []domain.Turn
 	toolSnapshots *domain.ToolSnapshots
 	worktrees     *domain.SubagentWorktrees
+	threads       *domain.AgentThreads
 	// runningTurn mirrors current for callers outside the pump; its Index
 	// is 0 between turns.
 	runningTurn domain.Turn
@@ -72,6 +73,11 @@ type session struct {
 	closing     bool
 	// latest is the newest snapshot of each repo the pump took.
 	latest domain.SnapshotSet
+	// awaiting holds the threads the running turn took a message of and
+	// has not answered in yet.
+	awaiting map[string]bool
+	// lastReply is the main agent's last text in the running turn.
+	lastReply string
 }
 
 type toolStart struct {
@@ -139,6 +145,8 @@ func startSession(dependencies Dependencies, workspace domain.Workspace, agent p
 		turns:         turns,
 		toolSnapshots: domain.NewToolSnapshots(history),
 		worktrees:     domain.NewSubagentWorktrees(history),
+		threads:       domain.NewAgentThreads(history),
+		awaiting:      map[string]bool{},
 		rendered:      map[domain.DiffRange]domain.RenderedDiff{},
 		permissions:   map[string]domain.PermissionRequested{},
 		toolStarts:    map[string]toolStart{},
@@ -190,7 +198,11 @@ func commentCount(history []domain.ChatEntry) int {
 	count := 0
 	for _, entry := range history {
 		if comments, ok := entry.(domain.UserComments); ok {
-			count += len(comments.Comments)
+			for _, comment := range comments.Comments {
+				if comment.ReplyTo == "" {
+					count++
+				}
+			}
 		}
 	}
 	return count
@@ -495,6 +507,9 @@ func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent
 	case domain.ThinkingDelta:
 		session.publish(domain.ThinkingStreamed{Text: event.Text})
 	case domain.AgentText:
+		if event.ParentToolUseID == "" {
+			session.lastReply = event.Text
+		}
 		session.log(domain.AgentReply{Text: event.Text, ParentToolUseID: event.ParentToolUseID})
 	case domain.ToolUse:
 		started := toolStart{at: session.dependencies.Now(), parentToolUseID: event.ParentToolUseID, action: event.Action}
@@ -542,6 +557,8 @@ func (session *session) handleEvent(ctx context.Context, event domain.AgentEvent
 		session.publish(domain.ContextChanged{Agent: event.ParentToolUseID, Usage: event.Usage})
 	case domain.RateLimitsReported:
 		session.publish(domain.RateLimitsChanged{Limits: slices.Clone(event.Limits)})
+	case domain.ReviewToolCalled:
+		session.reviewToolCalled(ctx, event)
 	case domain.AgentWarning:
 		session.warn(event.Text)
 	}
@@ -623,6 +640,9 @@ func (session *session) sendOne(ctx context.Context) {
 	if len(next.comments) > 0 {
 		next.comments = slices.Clone(next.comments)
 		for index := range next.comments {
+			if next.comments[index].ReplyTo != "" {
+				continue
+			}
 			next.comments[index].ID = fmt.Sprintf("c%d", session.nextComment)
 			session.nextComment++
 		}
@@ -685,6 +705,7 @@ func (session *session) beginTurn(ctx context.Context) {
 	session.turnsBegun++
 	session.takeWait++
 	session.current = &domain.Turn{Index: session.nextTurn, Before: session.snapshot(ctx)}
+	session.lastReply = ""
 	session.originKnown = false
 	session.nextTurn++
 	session.setRunningTurn()
@@ -702,6 +723,7 @@ func (session *session) takeMessage(ctx context.Context) {
 	}
 	taken := session.sent[0]
 	session.sent = session.sent[1:]
+	session.awaitAnswers(taken.comments)
 	if session.originKnown {
 		session.log(taken.entry(session.dependencies.Now()))
 		return
@@ -799,6 +821,7 @@ func (session *session) recordTurn(ctx context.Context, ended domain.TurnEnded) 
 		}
 		session.startTurn(true)
 	}
+	session.answerFromChat()
 	turn := *session.current
 	session.current = nil
 	turn.Status, turn.Result, turn.CostUSD, turn.Duration = ended.Status, ended.Result, ended.CostUSD, ended.Duration
@@ -903,6 +926,7 @@ func (session *session) log(entry domain.ChatEntry) {
 	session.mutex.Lock()
 	session.toolSnapshots.Add(entry)
 	session.worktrees.Add(entry)
+	session.threads.Add(entry)
 	session.mutex.Unlock()
 	if session.sessionID == "" {
 		session.pending = append(session.pending, entry)

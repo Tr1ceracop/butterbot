@@ -458,25 +458,19 @@ func TestReviewOverviewScrollsTheDetail(t *testing.T) {
 	assertFits(t, chatModel, 160)
 }
 
-func TestReviewOverviewPagesTheDetailOrTheDrawerByFocus(t *testing.T) {
+func TestReviewOverviewPagesTheDetail(t *testing.T) {
 	reviewer := overviewReviewer()
 	reviewer.general[1].Comments[0].Body += strings.Repeat("\n\nmore", 8)
-	chatModel := pressAndRun(t, overviewModel(t, reviewer, 160, 30), letter('G'), letter('a'))
+	chatModel := pressAndRun(t, overviewModel(t, reviewer, 160, 30), letter('G'))
 	offset := func() int { return chatModel.reviewPage.overviewDetailOffset }
 	ctrlD := tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl}
-	status := statusLine(t, chatModel)
-	if !strings.Contains(status, "ctrl+u/d scroll agent") || strings.Contains(status, "ctrl+d/u scroll") {
-		t.Errorf("list with the drawer open: status %q", status)
-	}
-	chatModel = pressAndRun(t, chatModel, ctrlD)
-	if offset() != 0 {
-		t.Errorf("ctrl+d in the list with the drawer open scrolled the detail to %d", offset())
+	if status := statusLine(t, chatModel); !strings.Contains(status, "ctrl+d/u scroll") {
+		t.Errorf("list: status %q", status)
 	}
 
 	chatModel = pressAndRun(t, chatModel, tea.KeyPressMsg{Code: tea.KeyTab})
-	status = statusLine(t, chatModel)
-	if !strings.Contains(status, "ctrl+d/u page") || strings.Contains(status, "scroll agent") {
-		t.Errorf("detail with the drawer open: status %q", status)
+	if status := statusLine(t, chatModel); !strings.Contains(status, "ctrl+d/u page") {
+		t.Errorf("detail: status %q", status)
 	}
 	chatModel = pressAndRun(t, chatModel, ctrlD)
 	if offset() == 0 {

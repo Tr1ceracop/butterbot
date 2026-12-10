@@ -45,6 +45,7 @@ type fakeChat struct {
 	// workspaceRoot holds the repos FilePath resolves files in.
 	workspaceRoot string
 	reviews       [][]domain.ReviewComment
+	threadReplies []string
 	models        []domain.AgentModel
 	modelsLoads   int
 	modelsSet     []string
@@ -466,22 +467,6 @@ func TestAgentStopped(t *testing.T) {
 	view := plainView(chatModel)
 	if !strings.Contains(view, "the agent stopped: exit status 1") || !strings.Contains(view, "stopped") || !strings.Contains(view, ":q quit") {
 		t.Errorf("view:\n%s", view)
-	}
-}
-
-func TestCommentCard(t *testing.T) {
-	comment := domain.ReviewComment{ID: "c1-1", Repo: "api", Path: "x.go", Turn: 2, Body: "Why this?", Excerpt: []domain.DiffLine{
-		{Kind: domain.LineRemoved, OldNo: 4, Text: "old"},
-		{Kind: domain.LineAdded, NewNo: 4, Text: "new"},
-	}}
-	card := stripANSI(renderCommentCard(comment, 60))
-	for _, want := range []string{"api/x.go:4 (turn 2)", "-   4 old", "+   4 new", "Why this?"} {
-		if !strings.Contains(card, want) {
-			t.Errorf("card lacks %q:\n%s", want, card)
-		}
-	}
-	if width := lipgloss.Width(card); width > 60 {
-		t.Errorf("card %d wide", width)
 	}
 }
 

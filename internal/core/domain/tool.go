@@ -14,7 +14,10 @@ const (
 	ToolSubagent  ToolKind = "subagent"
 	ToolMCP       ToolKind = "mcp"
 	ToolQuestion  ToolKind = "question"
-	ToolOther     ToolKind = "other"
+	// ToolReview is a call of the review tools butterbot offers the agent;
+	// the chat shows it as the thread it changed.
+	ToolReview ToolKind = "review"
+	ToolOther  ToolKind = "other"
 )
 
 // ToolAction is a tool call's input read by the agent's adapter. Kind is

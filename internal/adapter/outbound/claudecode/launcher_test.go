@@ -27,6 +27,15 @@ func TestLaunchFlags(t *testing.T) {
 		{"read-only and cheap, extra args last to override the model",
 			domain.AgentLaunch{ReadOnly: true, Cost: domain.CostCheap, ExtraArgs: []string{"--model", "sonnet"}},
 			[]string{"--permission-prompt-tool", "stdio", "--tools", "Read,Grep,Glob", "--strict-mcp-config", "--model", "haiku", "--model", "sonnet"}},
+		{"review tools",
+			domain.AgentLaunch{SystemPrompt: "be brief", ReviewTools: true},
+			[]string{"--permission-prompt-tool", "stdio",
+				"--mcp-config", `{"mcpServers":{"butterbot":{"type":"sdk","name":"butterbot"}}}`,
+				"--allowedTools", "mcp__butterbot__reply_to_comment,mcp__butterbot__annotate,mcp__butterbot__resolve",
+				"--append-system-prompt", "be brief\n\n" + reviewPrompt()}},
+		{"no review tools for a read-only agent",
+			domain.AgentLaunch{ReadOnly: true, ReviewTools: true},
+			[]string{"--permission-prompt-tool", "stdio", "--tools", "Read,Grep,Glob", "--strict-mcp-config"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			if got, want := launchFlags(testCase.launch), append(slices.Clone(base), testCase.tail...); !slices.Equal(got, want) {

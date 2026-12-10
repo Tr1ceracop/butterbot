@@ -491,15 +491,31 @@ func TestReviewCommentGoesToTheAgent(t *testing.T) {
 		t.Errorf("comment %+v", comment)
 	}
 	page := chatModel.reviewPage
-	if page.selection.active() || !page.drawerOpen || chatModel.notice != "comment sent" {
-		t.Errorf("selection %+v, drawer %v, notice %q", page.selection, page.drawerOpen, chatModel.notice)
+	if page.selection.active() || chatModel.notice != "comment sent" {
+		t.Errorf("selection %+v, notice %q", page.selection, chatModel.notice)
 	}
-	comment.ID = "c1-1"
+	assertInOrder(t, plainView(chatModel), "+new", "you · queued", "new comment", "why?")
+	comment.ID = "c1"
 	chatModel = apply(chatModel, domain.EntryAdded{Entry: domain.UserComments{Comments: []domain.ReviewComment{comment}}},
-		domain.TurnStarted{Index: 1}, domain.ReplyStreamed{Text: "Because of the API."})
+		domain.TurnStarted{Index: 1})
+	assertInOrder(t, plainView(chatModel), "+new", "you · c1", "why?", "waiting for the agent")
+	chatModel = apply(chatModel, domain.EntryAdded{Entry: domain.ThreadReplied{ThreadID: "c1", Body: "Because of the API."}})
 	view := plainView(chatModel)
-	assertContains(t, view, "── agent · working", "api/x.go:2 (0000000..2222222)", "Because of the API.", "a hide agent")
+	assertInOrder(t, view, "+new", "you · c1", "why?", "agent", "Because of the API.")
+	if strings.Contains(view, "── agent") || strings.Contains(view, "queued") {
+		t.Errorf("drawer or queued comment shown:\n%s", view)
+	}
 	assertFits(t, chatModel, 160)
+
+	assertContains(t, plainView(chatModel), "R reply")
+	chatModel = pressAndRun(t, chatModel, letter('R'))
+	assertContains(t, plainView(chatModel), "reply to c1")
+	chatModel = typeText(t, chatModel, "which API?")
+	chatModel = pressAndRun(t, chatModel, enterKey)
+	if want := []string{"c1: which API?"}; !slices.Equal(chat.threadReplies, want) {
+		t.Errorf("replies %q, want %q", chat.threadReplies, want)
+	}
+	assertInOrder(t, plainView(chatModel), "Because of the API.", "you · queued", "which API?")
 
 	chatModel = pressAndRun(t, chatModel, letter(']'), letter(']'))
 	assertContains(t, plainView(chatModel), "commit 2 of 2", "▐-old", "▐+new")
@@ -517,11 +533,6 @@ func TestReviewCommentGoesToTheAgent(t *testing.T) {
 	if want := (domain.CommitRange{From: firstSHA, To: secondSHA, Single: true}); onCommit.Commits != want ||
 		!slices.Equal(lineTexts(onCommit.Excerpt), []string{"new"}) {
 		t.Errorf("comment on a commit %+v", onCommit)
-	}
-
-	chatModel = pressAndRun(t, chatModel, letter('a'))
-	if chatModel.reviewPage.drawerOpen || strings.Contains(plainView(chatModel), "── agent") {
-		t.Error("a does not close the drawer")
 	}
 }
 
@@ -541,20 +552,14 @@ func TestReviewCommentEditorCancels(t *testing.T) {
 	}
 }
 
-func TestReviewDrawerAnswersPermissions(t *testing.T) {
+func TestReviewPageAnswersPermissions(t *testing.T) {
 	chat := &fakeChat{}
 	chatModel := reviewModel(t, chat, &fakeReviewer{}, Options{})
 	chatModel = pressAndRun(t, chatModel, command("review"))
 	chatModel = apply(chatModel, domain.PermissionAsked{Request: domain.PermissionRequested{RequestID: "p", Tool: "Bash", Description: "run the tests"}})
 	view := plainView(chatModel)
-	assertContains(t, view, "── agent · waiting for permission", "Allow Bash?", "permission waiting: y/n", "y allow")
-	chatModel = pressAndRun(t, chatModel, letter('a'))
-	assertContains(t, plainView(chatModel), "permission waiting: a shows it, esc to the chat")
+	assertContains(t, view, "Allow Bash?", "permission waiting: y/n", "y allow")
 	chatModel = pressAndRun(t, chatModel, letter('y'))
-	if len(chat.answers) != 0 {
-		t.Errorf("y answered with the drawer closed: %+v", chat.answers)
-	}
-	chatModel = pressAndRun(t, chatModel, letter('a'), letter('y'))
 	if decision, answered := chat.answers["p"]; !answered || !decision.Allow || len(chatModel.permissions) != 0 {
 		t.Errorf("answers %+v", chat.answers)
 	}

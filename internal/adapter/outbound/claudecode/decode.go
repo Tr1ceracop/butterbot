@@ -174,11 +174,13 @@ type controlAnswer struct {
 }
 
 type controlRequest struct {
-	Subtype     string         `json:"subtype"`
-	ToolName    string         `json:"tool_name"`
-	Input       map[string]any `json:"input"`
-	Description string         `json:"description"`
-	ToolUseID   string         `json:"tool_use_id"`
+	Subtype     string          `json:"subtype"`
+	ToolName    string          `json:"tool_name"`
+	Input       map[string]any  `json:"input"`
+	Description string          `json:"description"`
+	ToolUseID   string          `json:"tool_use_id"`
+	ServerName  string          `json:"server_name"`
+	Message     json.RawMessage `json:"message"`
 }
 
 // decoder turns stdout lines into events. Claude reports its session on
@@ -205,6 +207,9 @@ type decoder struct {
 	ownWorktree map[string]bool
 	// answered gets the answers to the session's control requests.
 	answered func(controlAnswer)
+	// reviewCalled gets the JSON-RPC id of each review tool call, which its
+	// answer has to name.
+	reviewCalled func(requestID string, rpcID json.RawMessage)
 }
 
 // agentContext is an agent's latest reported context, by its parent tool
@@ -313,6 +318,10 @@ func (decoder *decoder) decode(line []byte) ([]domain.AgentEvent, any, error) {
 				Input:       parsed.Request.Input,
 				Action:      DescribeTool(parsed.Request.ToolName, parsed.Request.Input),
 			}}, nil, nil
+		}
+		if parsed.Request != nil && parsed.Request.Subtype == "mcp_message" && parsed.Request.ServerName == reviewServer {
+			events, reply := decoder.reviewMessage(parsed.RequestID, parsed.Request.Message)
+			return events, reply, nil
 		}
 		subtype := ""
 		if parsed.Request != nil {

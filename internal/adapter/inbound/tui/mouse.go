@@ -126,15 +126,20 @@ func (chatModel model) paneRegionAt(row int) (paneRegion, int) {
 	return noRegion, 0
 }
 
-func (chatModel *model) click(column, row int) {
+func (chatModel *model) click(column, row int) tea.Cmd {
 	chatModel.notice = ""
 	if chatModel.reviewPage.open {
-		return
+		return nil
 	}
 	target := chatModel.pointerAt(column, row)
 	switch target.area {
 	case transcriptArea:
-		chatModel.clickItem(chatModel.itemAt(target.row))
+		itemIndex := chatModel.itemAt(target.row)
+		if cmd, handled := chatModel.clickInItem(itemIndex, chatModel.lineInItem(itemIndex, target.row), target.column-chatMargin); handled {
+			chatModel.layout(true)
+			return cmd
+		}
+		chatModel.clickItem(itemIndex)
 	case inputArea:
 		if chatModel.pane.focused {
 			chatModel.pane.focused = false
@@ -145,6 +150,7 @@ func (chatModel *model) click(column, row int) {
 		chatModel.clickPane(target.column, target.row)
 		chatModel.layout(false)
 	}
+	return nil
 }
 
 // clickItem opens the Tools tab on a group's first call, or the Changes
@@ -272,7 +278,6 @@ func (chatModel *model) wheel(column, row int, button tea.MouseButton) {
 	}
 	if chatModel.reviewPage.open {
 		switch {
-		case chatModel.wheelDrawer(row, delta):
 		case chatModel.reviewPage.tab == reviewOverviewTab && chatModel.reviewPage.review != nil:
 			chatModel.wheelOverview(column, delta)
 		default:

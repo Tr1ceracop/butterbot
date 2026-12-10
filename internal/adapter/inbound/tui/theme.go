@@ -9,6 +9,7 @@ import (
 	"os"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // Theme sets the TUI's colours by role, named like the roles of a desktop
@@ -67,6 +68,8 @@ var (
 	normalModeStyle, insertModeStyle, commandModeStyle             lipgloss.Style
 	ghostStyle, colonStyle, commandBoxStyle, focusedInputBoxStyle  lipgloss.Style
 	commentBorderStyle                                             lipgloss.Style
+	// cursorBackground is the SGR sequence setting off the diff cursor's row.
+	cursorBackground string
 )
 
 func init() { applyTheme(Theme{}) }
@@ -78,6 +81,7 @@ func applyTheme(theme Theme) {
 	accentAlt := role(theme.AccentAlt, "5")
 	border := role(theme.Border, "8")
 	headerBg := role(theme.HeaderBg, "8")
+	cursorBackground = ansi.Style{}.BackgroundColor(headerBg).String()
 	muted := role(theme.Muted, "8")
 	info := role(theme.Info, "6")
 	success := role(theme.Success, "2")

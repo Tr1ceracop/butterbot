@@ -6,21 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/domain"
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/core/port"
 )
-
-// askedComment is the last comment the review page sent to the agent, on
-// the lines from..to of file, whose answer can become a draft.
-type askedComment struct {
-	comment  domain.ReviewComment
-	file     domain.FileDiff
-	from, to int
-}
 
 type reviewDraftsLoadedMsg struct {
 	review port.BranchReview
@@ -453,31 +444,6 @@ func (chatModel *model) editDraft(draft domain.ReviewDraft) tea.Cmd {
 		return nil
 	}
 	return chatModel.openDraftEditor(location.file, location.first, location.last, draft.ID, comment.Body)
-}
-
-// adoptAnswer opens the MR draft editor on the lines of the page's last
-// comment to the agent, with the agent's answer to it.
-func (chatModel *model) adoptAnswer() tea.Cmd {
-	page := &chatModel.reviewPage
-	asked := page.asked
-	if asked == nil {
-		chatModel.notice = "no comment to the agent from this page yet"
-		return nil
-	}
-	if reason := page.draftRefusal(); reason != "" {
-		chatModel.notice = reason
-		return nil
-	}
-	if asked.comment.Commits.Single {
-		chatModel.notice = "the comment was on a commit: MR drafts only on All changes"
-		return nil
-	}
-	answer := strings.TrimSpace(chatModel.transcript.answerTo(asked.comment))
-	if answer == "" {
-		chatModel.notice = "no answer from the agent yet"
-		return nil
-	}
-	return chatModel.openDraftEditor(asked.file, asked.from, asked.to, "", answer)
 }
 
 // draftsSummary is the drafts' part of the merge request's header line.

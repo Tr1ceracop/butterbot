@@ -82,6 +82,10 @@ type ChatSession interface {
 	// SendReview queues review comments, with optional text, as one message;
 	// it assigns the comments' IDs.
 	SendReview(ctx context.Context, comments []domain.ReviewComment, text string) error
+	// ReplyToThread queues the user's answer in a thread, like SendReview.
+	ReplyToThread(ctx context.Context, threadID, body string) error
+	// Threads are the session's threads with the agent, history included.
+	Threads() []domain.AgentThread
 	AnswerPermission(ctx context.Context, requestID string, decision domain.PermissionDecision) error
 	// Interrupt stops the current turn and drops queued messages; an agent
 	// without the Interrupt capability only loses the queue.

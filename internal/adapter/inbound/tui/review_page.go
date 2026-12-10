@@ -72,8 +72,7 @@ type reviewPage struct {
 	// rightColumn is the side-by-side column the cursor keeps to.
 	rightColumn bool
 	selection   reviewState
-	// drawerOpen shows the chat's end below the page, for the agent's answer.
-	drawerOpen bool
+	threadPane  threadPane
 	// threads are the merge request's, outdated ones included.
 	threads        []domain.Thread
 	threadsErr     error
@@ -92,9 +91,6 @@ type reviewPage struct {
 	// forgeBusy says what is being written to the forge, e.g. "saving
 	// draft…" or "resolving thread…"; "" when nothing is.
 	forgeBusy string
-	// asked is the page's last comment to the agent; A in the drawer turns
-	// the answer to it into a draft.
-	asked *askedComment
 	// submit, when set, is the submit dialog over sidebar and diff.
 	submit *submitDialog
 	// picker, when set, lists the merge requests to choose from over
@@ -102,6 +98,8 @@ type reviewPage struct {
 	picker *mergeRequestPicker
 	// withoutMergeRequest: the picker was left without choosing.
 	withoutMergeRequest bool
+	// jump, when set, shows its range and line once the diff is loaded.
+	jump *reviewJump
 	// reloading is the merge request chosen before a reload, chosen again
 	// when the reloaded review still finds it.
 	reloading *domain.MergeRequest
@@ -427,7 +425,7 @@ func (chatModel model) reviewWidths() (int, int) {
 // reviewBodyHeight is the height of sidebar and diff, between the header
 // and the drawer.
 func (chatModel model) reviewBodyHeight() int {
-	return max(chatModel.bodyHeight()-reviewHeaderHeight-chatModel.drawerHeight(), 1)
+	return max(chatModel.bodyHeight()-reviewHeaderHeight-chatModel.reviewPromptHeight(), 1)
 }
 
 // reviewRowsHeight is how many diff rows fit below the file's title and
@@ -437,7 +435,7 @@ func (chatModel model) reviewRowsHeight() int {
 	if diff, _, known := chatModel.reviewPage.shownFile(); known && diff.Fallback != "" {
 		height--
 	}
-	if chatModel.reviewPage.selection.composing {
+	if chatModel.reviewPage.selection.composing && !chatModel.reviewPage.threadPane.open {
 		height -= commentEditorHeight
 	}
 	return max(height, 1)
@@ -469,7 +467,7 @@ func (chatModel *model) syncReview() {
 	rows, file := page.shownRows()
 	cursorFor := page.commit + "\x00" + file.Path()
 	if page.cursorFor != cursorFor {
-		page.cursorFor, page.offset, page.selection = cursorFor, 0, reviewState{}
+		page.cursorFor, page.offset, page.selection, page.threadPane = cursorFor, 0, reviewState{}, threadPane{}
 		page.cursor = 0
 		if len(rows) > 0 {
 			page.cursor = firstChange(rows, file)
@@ -490,12 +488,17 @@ func (chatModel *model) syncReview() {
 	first, last := page.selectionSpan(layout)
 	offset = page.selection.keepInView(offset, first, last, rowsHeight)
 	page.offset = max(min(offset, length-rowsHeight), 0)
+	chatModel.syncThreadPane()
 }
 
 func (chatModel *model) scrollReview(delta int) {
 	page := &chatModel.reviewPage
 	if page.tab == reviewOverviewTab {
 		chatModel.scrollOverviewDetail(delta)
+		return
+	}
+	if page.threadPane.open {
+		chatModel.scrollThreadPane(delta)
 		return
 	}
 	rowsHeight := chatModel.reviewRowsHeight()
@@ -535,7 +538,7 @@ func (chatModel *model) handleReviewKey(msg tea.KeyPressMsg) tea.Cmd {
 	if keystroke == ":" {
 		return chatModel.openCommandLine()
 	}
-	if handled, cmd := chatModel.handleDrawerKey(keystroke); handled {
+	if handled, cmd := chatModel.handlePermissionKey(keystroke); handled {
 		return cmd
 	}
 	if page.choosing {
@@ -549,7 +552,7 @@ func (chatModel *model) handleReviewKey(msg tea.KeyPressMsg) tea.Cmd {
 		case keystroke == "esc" || keystroke == "q":
 			chatModel.closeReview()
 		case keystroke == "r" && page.openErr != nil:
-			*page = reviewPage{open: true, repo: page.repo, sideBySide: page.sideBySide, drawerOpen: page.drawerOpen, asked: page.asked}
+			*page = reviewPage{open: true, repo: page.repo, sideBySide: page.sideBySide}
 			return openReviewCmd(chatModel.ctx, chatModel.reviewer, page.repo)
 		}
 		return nil
@@ -579,7 +582,7 @@ func (chatModel *model) handleReviewKey(msg tea.KeyPressMsg) tea.Cmd {
 			shown = &mergeRequest
 		}
 		*page = reviewPage{
-			open: true, repo: repoName, sideBySide: page.sideBySide, drawerOpen: page.drawerOpen, asked: page.asked,
+			open: true, repo: repoName, sideBySide: page.sideBySide,
 			withoutMergeRequest: page.withoutMergeRequest, reloading: shown, tab: page.tab, tabKept: true,
 		}
 		return openReviewCmd(chatModel.ctx, chatModel.reviewer, repoName)
@@ -597,6 +600,9 @@ func (chatModel *model) handleReviewKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if page.tab == reviewOverviewTab {
 		return chatModel.handleOverviewKey(keystroke)
+	}
+	if page.threadPane.open {
+		return chatModel.handleThreadPaneKey(keystroke)
 	}
 	switch keystroke {
 	case "s":
@@ -669,6 +675,10 @@ func (chatModel *model) handleReviewDiffKey(keystroke string) tea.Cmd {
 		} else if len(rows) > 0 {
 			page.selection = reviewState{selecting: true, anchor: page.cursor}
 		}
+	case "enter":
+		if !page.selection.active() {
+			chatModel.openThreadPane()
+		}
 	case "c":
 		return chatModel.startReviewComment(false)
 	case "m":
@@ -676,7 +686,13 @@ func (chatModel *model) handleReviewDiffKey(keystroke string) tea.Cmd {
 	case "e":
 		return chatModel.editReviewFile()
 	case "R":
+		if view, found := chatModel.reviewCursorAgentThread(); found {
+			_, file := page.shownRows()
+			return chatModel.replyToThread(&page.selection, page.cursor, file, view)
+		}
 		return chatModel.replyOnCursor()
+	case "A":
+		return chatModel.answerToDraft()
 	case "z":
 		return chatModel.toggleCursorResolved()
 	case "E", "X":
@@ -776,13 +792,13 @@ func (chatModel model) reviewKeys() []string {
 	}
 	switch {
 	case page.choosing:
-		return append(append([]string{"j/k select", "enter review"}, chatModel.drawerKeys()...), "esc back")
+		return append(append([]string{"j/k select", "enter review"}, chatModel.permissionKeys()...), "esc back")
 	case page.picker != nil:
 		escape := "esc without MR"
 		if _, known := page.mergeRequest(); known {
 			escape = "esc keep MR"
 		}
-		return append(append([]string{"j/k select", "enter use MR"}, chatModel.drawerKeys()...), escape)
+		return append(append([]string{"j/k select", "enter use MR"}, chatModel.permissionKeys()...), escape)
 	case page.submit != nil:
 		return chatModel.submitKeys()
 	case page.selection.composing && chatModel.inserting:
@@ -792,7 +808,7 @@ func (chatModel model) reviewKeys() []string {
 	case page.selection.composing:
 		return []string{"i insert", "enter send", "esc cancel"}
 	}
-	keys := chatModel.drawerKeys()
+	keys := chatModel.permissionKeys()
 	_, withMergeRequest := page.mergeRequest()
 	if withMergeRequest {
 		keys = append(keys, "S submit")
@@ -811,13 +827,20 @@ func (chatModel model) reviewKeys() []string {
 		return append(keys, "esc back")
 	case page.tab == reviewOverviewTab:
 		return chatModel.overviewKeys(keys)
+	case page.threadPane.open:
+		return chatModel.threadPaneKeys(append(keys, layout))
 	case page.selection.selecting:
 		count := len(page.selectedLines())
 		selected := append([]string{fmt.Sprintf("%d %s selected", count, plural(count, "line", "lines")), "j/k extend"}, commentKeys...)
 		return append(selected, append(keys, "esc cancel")...)
 	case page.diffFocused:
 		lineKeys := append([]string{"j/k line", "v select"}, commentKeys...)
-		if thread, found := page.cursorThread(); found {
+		if _, found := chatModel.reviewCursorAgentThread(); found {
+			lineKeys = append(lineKeys, "R reply")
+			if withMergeRequest && page.commit == "" {
+				lineKeys = append(lineKeys, "A answer to draft")
+			}
+		} else if thread, found := page.cursorThread(); found {
 			if !thread.NoReplies {
 				lineKeys = append(lineKeys, "R reply")
 			}
@@ -829,6 +852,9 @@ func (chatModel model) reviewKeys() []string {
 		}
 		if len(page.cursorDrafts()) > 0 {
 			lineKeys = append(lineKeys, "E edit draft", "X delete draft")
+		}
+		if len(chatModel.threadPaneContent(chatModel.threadPaneTextWidth())) > 0 {
+			lineKeys = append(lineKeys, "enter threads")
 		}
 		lineKeys = append(lineKeys, "e open file")
 		if page.sideBySide {
@@ -844,12 +870,12 @@ func (chatModel model) reviewKeys() []string {
 	return append([]string{"j/k select", "enter lines", "e open file"}, keys...)
 }
 
-// reviewLines is the page as height lines of width cells, the drawer at
-// its bottom.
+// reviewLines is the page as height lines of width cells, a waiting
+// permission prompt at its bottom.
 func (chatModel model) reviewLines(width, height int) []string {
-	drawer := chatModel.drawerLines(width)
-	pageHeight := max(height-len(drawer), 1)
-	return fitBlock(append(chatModel.reviewPageLines(width, pageHeight), drawer...), width, height)
+	prompt := chatModel.reviewPromptLines(width)
+	pageHeight := max(height-len(prompt), 1)
+	return fitBlock(append(chatModel.reviewPageLines(width, pageHeight), prompt...), width, height)
 }
 
 func (chatModel model) reviewPageLines(width, height int) []string {
@@ -879,6 +905,9 @@ func (chatModel model) reviewPageLines(width, height int) []string {
 	}
 	if page.tab == reviewOverviewTab {
 		return fitBlock(append(lines, chatModel.overviewLines(width, bodyHeight)...), width, height)
+	}
+	if page.threadPane.open {
+		return fitBlock(append(lines, chatModel.threadPaneBody(bodyHeight)...), width, height)
 	}
 	sidebarWidth, mainWidth := chatModel.reviewWidths()
 	sidebar := fitBlock(chatModel.reviewSidebarLines(sidebarWidth, bodyHeight), sidebarWidth, bodyHeight)
@@ -1021,12 +1050,18 @@ func (chatModel model) reviewDiffLines(width int) []string {
 		case line.row < 0:
 			lines = append(lines, fitLine(line.text, width))
 		case !page.sideBySide:
-			gutter := diffGutter(selected(line.row), page.diffFocused && line.row == page.cursor)
-			lines = append(lines, gutter+chatModel.reviewMarker(marks, file, rows[line.row], true, false)+fitLine(rowText(rows[line.row]), max(width-diffGutterWidth, 1)))
+			text := fitLine(rowText(rows[line.row]), max(width-diffGutterWidth, 1))
+			if page.diffFocused && line.row == page.cursor {
+				text = highlightCursor(text, max(width-diffGutterWidth, 1))
+			}
+			lines = append(lines, diffGutter(selected(line.row))+chatModel.reviewMarker(marks, file, rows[line.row], true, false)+text)
 		case layout.split[line.row].full >= 0:
 			full := layout.split[line.row].full
-			gutter := diffGutter(selected(full), page.diffFocused && full == page.cursor)
-			lines = append(lines, gutter+" "+fitLine(rowText(rows[full]), max(width-diffGutterWidth, 1)))
+			text := fitLine(rowText(rows[full]), max(width-diffGutterWidth, 1))
+			if page.diffFocused && full == page.cursor {
+				text = highlightCursor(text, max(width-diffGutterWidth, 1))
+			}
+			lines = append(lines, diffGutter(selected(full))+" "+text)
 		default:
 			splitRow := layout.split[line.row]
 			// A context line is in both columns: the cursor shows in the one it keeps to.
@@ -1036,11 +1071,11 @@ func (chatModel model) reviewDiffLines(width int) []string {
 					return strings.Repeat(" ", cellWidth)
 				}
 				cursor := page.diffFocused && index == page.cursor && (!shared || right == page.rightColumn)
-				return chatModel.splitCell(rows[index], file, right, diffGutter(selected(index), cursor), chatModel.reviewMarker(marks, file, rows[index], false, right), cellWidth)
+				return chatModel.splitCell(rows[index], file, right, cursor, diffGutter(selected(index)), chatModel.reviewMarker(marks, file, rows[index], false, right), cellWidth)
 			}
 			lines = append(lines, cell(splitRow.left, false, leftWidth)+dimStyle.Render("│")+cell(splitRow.right, true, rightWidth))
 		}
-		if page.selection.composing && line.row >= 0 && position == editorAfter {
+		if page.selection.composing && !page.threadPane.open && line.row >= 0 && position == editorAfter {
 			lines = append(lines, chatModel.commentEditorLines(width)...)
 		}
 	}
@@ -1048,8 +1083,9 @@ func (chatModel model) reviewDiffLines(width int) []string {
 }
 
 // splitCell is one column's half of a side-by-side row: gutter, comment
-// marker, the line's number on its side and the host's coloured row.
-func (chatModel model) splitCell(row domain.DiffRow, file domain.FileDiff, right bool, gutter, marker string, width int) string {
+// marker, the line's number on its side and the host's coloured row, the
+// latter two highlighted under the cursor.
+func (chatModel model) splitCell(row domain.DiffRow, file domain.FileDiff, right, cursor bool, gutter, marker string, width int) string {
 	number := strings.Repeat(" ", lineNumberWidth)
 	if row.Kind == domain.RowLine {
 		line := file.Hunks[row.Hunk].Lines[row.Line]
@@ -1060,7 +1096,11 @@ func (chatModel model) splitCell(row domain.DiffRow, file domain.FileDiff, right
 		number = dimStyle.Render(fmt.Sprintf("%*d ", lineNumberWidth-1, lineNumber))
 	}
 	textWidth := max(width-diffGutterWidth-lineNumberWidth, 1)
-	return gutter + marker + number + fitLine(rowText(row), textWidth)
+	text := number + fitLine(rowText(row), textWidth)
+	if cursor {
+		text = highlightCursor(text, max(width-diffGutterWidth, 1))
+	}
+	return gutter + marker + text
 }
 
 func (chatModel model) repoChoiceLines(width, height int) []string {

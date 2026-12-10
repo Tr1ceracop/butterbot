@@ -119,7 +119,7 @@ func (chatModel *model) mergeRequestChosen(msg mergeRequestChosenMsg) tea.Cmd {
 	if page.selection.active() {
 		chatModel.dropComment(&page.selection)
 	}
-	*page = reviewPage{open: true, repo: page.repo, sideBySide: page.sideBySide, drawerOpen: page.drawerOpen, asked: page.asked, tab: page.tab, tabKept: page.tabKept}
+	*page = reviewPage{open: true, repo: page.repo, sideBySide: page.sideBySide, tab: page.tab, tabKept: page.tabKept}
 	return chatModel.showReview(msg.review)
 }
 

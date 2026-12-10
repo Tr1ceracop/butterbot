@@ -301,6 +301,12 @@ func encodeEntry(entry domain.ChatEntry) ([]byte, error) {
 		kind = "task_updated"
 	case domain.SubagentIdentified:
 		kind = "subagent_identified"
+	case domain.ThreadOpened:
+		kind = "thread_opened"
+	case domain.ThreadReplied:
+		kind = "thread_replied"
+	case domain.ThreadResolved:
+		kind = "thread_resolved"
 	default:
 		return nil, fmt.Errorf("unknown chat entry %T", entry)
 	}
@@ -342,6 +348,12 @@ func (store *ConversationStore) decodeEntry(line []byte) (entry domain.ChatEntry
 		return decodeAs[domain.TaskUpdated](record.Entry)
 	case "subagent_identified":
 		return decodeAs[domain.SubagentIdentified](record.Entry)
+	case "thread_opened":
+		return decodeAs[domain.ThreadOpened](record.Entry)
+	case "thread_replied":
+		return decodeAs[domain.ThreadReplied](record.Entry)
+	case "thread_resolved":
+		return decodeAs[domain.ThreadResolved](record.Entry)
 	default:
 		return nil, false, nil
 	}

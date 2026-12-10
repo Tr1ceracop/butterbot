@@ -3,7 +3,6 @@ package tui
 import (
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +23,8 @@ const (
 	// agentHeaderItem opens a subagent's view: what it is, how it runs, and
 	// its report once done.
 	agentHeaderItem
+	// threadItem is the agent's reply, annotation or resolve in a thread.
+	threadItem
 )
 
 type item struct {
@@ -32,6 +33,8 @@ type item struct {
 	comments []domain.ReviewComment
 	group    *toolGroup
 	turn     domain.Turn
+	// thread is a threadItem's entry.
+	thread domain.ChatEntry
 	// agent is the subagent call an agentHeaderItem describes.
 	agent *toolCall
 
@@ -68,6 +71,7 @@ type transcript struct {
 	agentIDs map[string]string
 	// worktrees holds where subagents with a worktree of their own work.
 	worktrees *domain.SubagentWorktrees
+	threads   *domain.AgentThreads
 	// rootDir is cut from paths, which tools report absolute.
 	rootDir string
 }
@@ -77,6 +81,10 @@ func (transcript *transcript) add(entry domain.ChatEntry) {
 		transcript.worktrees = domain.NewSubagentWorktrees(nil)
 	}
 	transcript.worktrees.Add(entry)
+	if transcript.threads == nil {
+		transcript.threads = domain.NewAgentThreads(nil)
+	}
+	transcript.threads.Add(entry)
 	switch entry := entry.(type) {
 	case domain.UserText:
 		transcript.items = append(transcript.items, item{kind: userItem, text: entry.Text})
@@ -88,7 +96,12 @@ func (transcript *transcript) add(entry domain.ChatEntry) {
 		} else if _, known := transcript.agentItems[entry.ParentToolUseID]; known {
 			transcript.agentItems[entry.ParentToolUseID] = append(transcript.agentItems[entry.ParentToolUseID], item{kind: replyItem, text: entry.Text})
 		}
+	case domain.ThreadOpened, domain.ThreadReplied, domain.ThreadResolved:
+		transcript.items = append(transcript.items, item{kind: threadItem, thread: entry})
 	case domain.ToolCalled:
+		if entry.Action.Kind == domain.ToolReview {
+			return
+		}
 		transcript.addCall(entry)
 	case domain.ToolFinished:
 		if call, known := transcript.calls[entry.ToolUseID]; known {
@@ -108,30 +121,6 @@ func (transcript *transcript) add(entry domain.ChatEntry) {
 		}
 		transcript.agentIDs[entry.ToolUseID] = entry.AgentID
 	}
-}
-
-// answerTo is the agent's last reply after comment was sent, before the
-// next message; "" while there is none.
-func (transcript transcript) answerTo(comment domain.ReviewComment) string {
-	sameComment := func(sent domain.ReviewComment) bool {
-		return sent.Repo == comment.Repo && sent.Path == comment.Path && sent.Body == comment.Body && sent.Commits == comment.Commits
-	}
-	for index := len(transcript.items) - 1; index >= 0; index-- {
-		if transcript.items[index].kind != commentsItem || !slices.ContainsFunc(transcript.items[index].comments, sameComment) {
-			continue
-		}
-		answer := ""
-		for _, later := range transcript.items[index+1:] {
-			switch later.kind {
-			case replyItem:
-				answer = later.text
-			case userItem, commentsItem:
-				return answer
-			}
-		}
-		return answer
-	}
-	return ""
 }
 
 func (transcript *transcript) updateTask(task domain.Task) {
@@ -355,14 +344,16 @@ func (transcript *transcript) renderItem(item item, width int, spinnerFrame stri
 	case commentsItem:
 		cards := make([]string, 0, len(item.comments)+1)
 		for _, comment := range item.comments {
-			cards = append(cards, renderCommentCard(comment, width))
+			cards = append(cards, transcript.renderCommentLine(comment, width))
 		}
 		if strings.TrimSpace(item.text) != "" {
 			cards = append(cards, renderSentPrompt(item.text, width))
 		}
 		return strings.Join(cards, "\n")
+	case threadItem:
+		return transcript.renderThreadLine(item.thread, width)
 	case replyItem:
-		return renderMarkdown(item.text, width)
+		return underlineCitations(renderMarkdown(item.text, width))
 	case groupItem:
 		return renderGroup(item.group, width, spinnerFrame, marked)
 	case turnItem:
@@ -425,31 +416,6 @@ func statsLabel(stats *domain.TurnStats) string {
 		return ""
 	}
 	return fmt.Sprintf(" · %d %s +%d −%d", stats.FilesChanged, plural(stats.FilesChanged, "file", "files"), stats.LinesAdded, stats.LinesRemoved)
-}
-
-func renderCommentCard(comment domain.ReviewComment, width int) string {
-	newLines, removedLines := comment.LineRanges()
-	location := comment.Repo + "/" + comment.Path
-	if newLines != "" {
-		location += ":" + newLines
-	} else if removedLines != "" {
-		location += ":-" + removedLines
-	}
-	switch commits := comment.Commits; {
-	case comment.Turn > 0:
-		location += dimStyle.Render(fmt.Sprintf(" (turn %d)", comment.Turn))
-	case commits.Single:
-		location += dimStyle.Render(" (commit " + shortSHA(commits.To) + ")")
-	case commits.To != "":
-		location += dimStyle.Render(" (" + shortSHA(commits.From) + ".." + shortSHA(commits.To) + ")")
-	}
-	innerWidth := max(width-4, 16)
-	lines := []string{cardTitleStyle.Render(location)}
-	for _, line := range comment.Excerpt {
-		lines = append(lines, renderDiffLine(line, innerWidth))
-	}
-	lines = append(lines, "", lipgloss.NewStyle().Width(innerWidth).Render(comment.Body))
-	return cardStyle.Width(width).Render(strings.Join(lines, "\n"))
 }
 
 func renderDiffLine(line domain.DiffLine, width int) string {

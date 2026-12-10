@@ -46,6 +46,9 @@ func (agent *scriptedAgent) Send(context.Context, string) error {
 
 func (agent *scriptedAgent) Interrupt(context.Context) error { return nil }
 
+func (agent *scriptedAgent) AnswerReviewTool(context.Context, string, domain.ReviewToolAnswer) error {
+	return nil
+}
 func (agent *scriptedAgent) AnswerPermission(context.Context, string, domain.PermissionDecision) error {
 	return nil
 }

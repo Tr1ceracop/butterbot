@@ -12,10 +12,13 @@ var ErrInvalidSelection = errors.New("selection must be a non-empty range of the
 
 // ReviewComment is a remark on lines of a diff the user looked at.
 type ReviewComment struct {
-	// ID is assigned when the comment is sent.
-	ID   string
-	Repo string
-	Path string
+	// ID is assigned when the comment is sent; a reply has none.
+	ID string
+	// ReplyTo is the AgentThread a reply continues; a reply carries only
+	// its Body.
+	ReplyTo string
+	Repo    string
+	Path    string
 	// Turn is the turn whose diff was shown; 0 for a diff of a tool call or
 	// of an agent's changes.
 	Turn int
@@ -112,6 +115,7 @@ const ReviewPrompt = `The user reviews changes in a diff viewer and can comment 
 - after_turn instead of turn: the lines changed after that message and before the next one, e.g. by a background subagent or by the user.
 - commit or range instead of turn: the user reviews the repo's branch, and the diff was of that commit's own changes or of the range base..head. Both are git commits of the repo: inspect them with git (git show, git diff); the worktree may differ.
 - <hunk> holds the commented diff lines as "<marker> <line number> | <text>", marker '+' added, '-' removed, ' ' unchanged.
+A <review_reply thread="…"> block is the user's answer in the thread of that comment, or of lines you annotated.
 Address every comment specifically: answer questions about the lines and make the changes asked for. On a branch review, change files only when asked to.`
 
 // RenderForAgent writes a review as the agent's message.
@@ -134,6 +138,14 @@ func RenderForAgent(comments []ReviewComment, text string) string {
 }
 
 func renderComment(message *strings.Builder, comment ReviewComment) {
+	if comment.ReplyTo != "" {
+		message.WriteString("<review_reply")
+		writeAttribute(message, "thread", comment.ReplyTo)
+		message.WriteString(">\n")
+		message.WriteString(strings.TrimSpace(comment.Body))
+		message.WriteString("\n</review_reply>\n")
+		return
+	}
 	message.WriteString("<review_comment")
 	writeAttribute(message, "id", comment.ID)
 	writeAttribute(message, "repo", comment.Repo)

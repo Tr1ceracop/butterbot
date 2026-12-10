@@ -40,6 +40,11 @@ type session struct {
 	// waiting holds a channel for each control request awaiting its answer.
 	waiting map[string]chan controlAnswer
 
+	reviewMutex sync.Mutex
+	// reviewCalls holds the JSON-RPC id of each review tool call awaiting
+	// its answer, by the call's control request.
+	reviewCalls map[string]json.RawMessage
+
 	// modelsMutex keeps a second caller from initializing again while the
 	// first waits; models is nil until claude listed them.
 	modelsMutex sync.Mutex
@@ -55,6 +60,7 @@ func startSession(process port.Process, workspaceRoot string) *session {
 		outputEnded:   make(chan struct{}),
 		pendingInputs: map[string]map[string]any{},
 		waiting:       map[string]chan controlAnswer{},
+		reviewCalls:   map[string]json.RawMessage{},
 	}
 	go session.run()
 	return session
@@ -89,7 +95,7 @@ func (session *session) run() {
 // any fixed scanner buffer.
 func (session *session) readStdout() {
 	reader := bufio.NewReader(session.process.Stdout())
-	decoder := decoder{workspaceRoot: session.workspaceRoot, answered: session.answered}
+	decoder := decoder{workspaceRoot: session.workspaceRoot, answered: session.answered, reviewCalled: session.reviewCalled}
 	for {
 		line, err := reader.ReadBytes('\n')
 		if len(line) > 1 {
@@ -345,6 +351,26 @@ func (session *session) AnswerPermission(ctx context.Context, requestID string, 
 		response = map[string]any{"behavior": "deny", "message": reason}
 	}
 	return session.write(controlSuccess(requestID, response))
+}
+
+func (session *session) reviewCalled(requestID string, rpcID json.RawMessage) {
+	session.reviewMutex.Lock()
+	session.reviewCalls[requestID] = rpcID
+	session.reviewMutex.Unlock()
+}
+
+func (session *session) AnswerReviewTool(ctx context.Context, callID string, answer domain.ReviewToolAnswer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	session.reviewMutex.Lock()
+	rpcID, pending := session.reviewCalls[callID]
+	delete(session.reviewCalls, callID)
+	session.reviewMutex.Unlock()
+	if !pending {
+		return fmt.Errorf("no open review tool call %q", callID)
+	}
+	return session.write(mcpAnswer(callID, toolCallAnswer(rpcID, answer)))
 }
 
 // Close ends claude's input, so it exits after the current turn, and drains

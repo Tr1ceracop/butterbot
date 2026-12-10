@@ -56,6 +56,7 @@ type fakeAgent struct {
 	reconnectErrs       map[string]error
 	reconnected         []string
 	redirects           []string
+	reviewAnswers       map[string]domain.ReviewToolAnswer
 }
 
 func newFakeAgent() *fakeAgent {
@@ -84,6 +85,15 @@ func (agent *fakeAgent) AnswerPermission(_ context.Context, requestID string, de
 	agent.mutex.Lock()
 	defer agent.mutex.Unlock()
 	agent.answers[requestID] = decision
+	return nil
+}
+func (agent *fakeAgent) AnswerReviewTool(_ context.Context, callID string, answer domain.ReviewToolAnswer) error {
+	agent.mutex.Lock()
+	defer agent.mutex.Unlock()
+	if agent.reviewAnswers == nil {
+		agent.reviewAnswers = map[string]domain.ReviewToolAnswer{}
+	}
+	agent.reviewAnswers[callID] = answer
 	return nil
 }
 func (agent *fakeAgent) Models(context.Context) ([]domain.AgentModel, error) {

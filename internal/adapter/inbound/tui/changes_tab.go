@@ -87,6 +87,8 @@ type changesState struct {
 	// starts at its first change.
 	cursorFor string
 	review    reviewState
+	// jump, when set, puts the cursor on its line once the diff is loaded.
+	jump *threadJump
 }
 
 // changeRow is a line of the file list: a repo, or a file of it.
@@ -693,6 +695,7 @@ func (chatModel model) diffRowsHeight() int {
 	if chatModel.diffPane.review.composing {
 		diffHeight -= commentEditorHeight
 	}
+	diffHeight -= chatModel.threadStripHeight()
 	return max(diffHeight, 1)
 }
 
@@ -860,6 +863,8 @@ func (chatModel *model) handleChangesKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		chatModel.toggleSelection()
 	case "c":
 		return chatModel.startComment(), true
+	case "R":
+		return chatModel.replyInChanges(), true
 	case "D", "S":
 		return chatModel.openHostView(keystroke == "S"), true
 	case "e":
@@ -881,11 +886,11 @@ func (chatModel model) changesKeys() []string {
 	case review.selecting:
 		return []string{"j/k extend", "c comment", "esc cancel"}
 	case chatModel.agent != "" && chatModel.diffPane.linesFocused:
-		return []string{"j/k line", "v select", "c comment", "e edit", "pgup/pgdown scroll", "esc files"}
+		return append([]string{"j/k line", "v select", "c comment"}, chatModel.threadKeys("e edit", "pgup/pgdown scroll", "esc files")...)
 	case chatModel.agent != "":
 		return []string{"j/k file", "enter lines", "e edit", chatModel.nextTabHint(), "esc close"}
 	case chatModel.diffPane.linesFocused:
-		return []string{"j/k line", "v select", "c comment", "e edit", "pgup/pgdown scroll", "D host view", "S side by side", "esc files"}
+		return append([]string{"j/k line", "v select", "c comment"}, chatModel.threadKeys("e edit", "pgup/pgdown scroll", "D host view", "S side by side", "esc files")...)
 	}
 	keys := []string{"j/k file", "enter lines", "t scope"}
 	switch chatModel.diffPane.scope.kind {
@@ -930,7 +935,14 @@ func (chatModel model) changesLines(width, height int) []string {
 		lines = append(lines, "")
 	}
 	lines = append(lines, dimStyle.Render(strings.Repeat("─", width)))
-	return append(lines, chatModel.diffLines(width)...)
+	lines = append(lines, chatModel.diffLines(width)...)
+	if strip := chatModel.threadStripLines(width); len(strip) > 0 {
+		for len(lines) < height-len(strip) {
+			lines = append(lines, "")
+		}
+		lines = append(lines, strip...)
+	}
+	return lines
 }
 
 func (chatModel model) noChangesMessage() string {
@@ -987,10 +999,15 @@ func (chatModel model) diffLines(width int) []string {
 	file := diff.Files[fileIndex]
 	from, to := state.review.rangeOf(state.cursor)
 	rowsHeight := chatModel.diffRowsHeight()
+	threads := placeThreads(chatModel.threadViews(), file, rows)
 	for index := state.diffOffset; index < min(state.diffOffset+rowsHeight, len(rows)); index++ {
 		row := rows[index]
-		gutter := diffGutter(state.review.selecting && index >= from && index <= to, state.linesFocused && index == state.cursor)
-		lines = append(lines, gutter+chatModel.commentMarker(file, row)+fitLine(rowText(row), max(width-diffGutterWidth, 1)))
+		gutter := diffGutter(state.review.selecting && index >= from && index <= to)
+		text := fitLine(rowText(row), max(width-diffGutterWidth, 1))
+		if state.linesFocused && index == state.cursor {
+			text = highlightCursor(text, max(width-diffGutterWidth, 1))
+		}
+		lines = append(lines, gutter+chatModel.threadMarker(threads, file, row, index)+text)
 		if state.review.composing && index == to {
 			lines = append(lines, chatModel.commentEditorLines(width)...)
 		}

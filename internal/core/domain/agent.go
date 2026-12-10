@@ -159,6 +159,14 @@ type SubagentStarted struct {
 	Worktree *AgentWorktree
 }
 
+// ReviewToolCalled is the agent's call of a review tool, waiting for an
+// answer through the session's AnswerReviewTool.
+type ReviewToolCalled struct {
+	CallID    string
+	ToolUseID string
+	Call      ReviewCall
+}
+
 // AgentWarning is a line the agent's process wrote to stderr.
 type AgentWarning struct {
 	Text string
@@ -182,6 +190,7 @@ func (MessageTaken) agentEvent()        {}
 func (TaskChanged) agentEvent()         {}
 func (SubagentStarted) agentEvent()     {}
 func (PermissionRequested) agentEvent() {}
+func (ReviewToolCalled) agentEvent()    {}
 func (AgentWarning) agentEvent()        {}
 func (AgentExited) agentEvent()         {}
 
@@ -204,6 +213,9 @@ type AgentLaunch struct {
 	SystemPrompt string
 	// ReadOnly limits the agent to tools that read the workspace.
 	ReadOnly bool
+	// ReviewTools offers the agent the review tools, see the ReviewTools
+	// capability.
+	ReviewTools bool
 	// Cost picks the agent's model by price; the agent's adapter maps it to a model.
 	Cost Cost
 	// ExtraArgs go to the agent's command line as they are.
@@ -226,6 +238,9 @@ type AgentCapabilities struct {
 	ModelChoice bool
 	// MCPServers lists the agent's MCP servers and their state.
 	MCPServers bool
+	// ReviewTools lets the agent answer review comments in their threads,
+	// open threads and resolve them, through ReviewToolCalled.
+	ReviewTools bool
 }
 
 // Cost is a price tier, so callers can pick a model without naming one of

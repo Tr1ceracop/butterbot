@@ -263,6 +263,15 @@ days is a warning.
   (`commit="<sha>"`) or range (`range="<base>..<head>"`) instead of the turn;
   their format is explained once in the system prompt. Nothing keeps the agent
   from editing during a review: the permission prompts guard edits.
+- **Review threads:** each comment opens a thread with the agent. butterbot
+  hosts an MCP server, `butterbot`, inside the stream-json pipe (an SDK
+  server: no socket or process), whose tools the agent answers in:
+  `reply_to_comment(id, body)`, `annotate(repo, path, lines, note)` to open a
+  thread on lines itself (`a1`, `a2`, …), and `resolve(id)`. Your replies go
+  to the agent as `<review_reply thread="…">` blocks. When a turn leaves a
+  comment unanswered in its thread, the turn's last chat reply goes there
+  (`from the chat`). Threads are kept in the session's log. A read-only agent
+  (`butterbot ask`) gets no such server.
 
 ## Screen
 
@@ -283,7 +292,11 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
   one; right: subagents running, turn and state (idle, waiting for
   permission, stopped).
 - **Chat:** your messages (`›`), the agent's replies (Markdown once complete),
-  review comments as cards, warnings (`!`), while a turn runs a line saying
+  review comments and the thread messages as one line each (`● c3
+  api/x.go:12-15 · …`, `↳ agent → c3 …`, `◆ agent opened a1 …`, `✓ agent
+  resolved c3`; a click opens the thread, see below), `path:line` citations
+  in replies underlined (a click shows the line in Changes: the latest turn,
+  else all of the agent's changes), warnings (`!`), while a turn runs a line saying
   whether the agent is thinking or working, and a permission box above the
   input (Bash command, Edit/Write as a diff; `y`/`n`).
 - **Tool groups:** consecutive tool calls form one `⚙` line. Marks: `✗` failed,
@@ -365,8 +378,7 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
 
   `j`/`k`/`g`/`G` select, `tab` (or `l`) moves the focus into the detail,
   where `j`/`k`/`g`/`G` scroll it, and `tab`/`h`/`esc` back; `ctrl+d`/`ctrl+u`
-  (from the list only while the agent's drawer is closed, which they scroll
-  otherwise) and `pgdown`/`pgup` scroll the detail, as does the mouse
+  and `pgdown`/`pgup` scroll the detail, as does the mouse
   wheel over it (over the list it selects). `enter` on a line comment goes
   to Changes, on All changes, with the cursor on the comment's (last) line;
   an outdated one lands on the nearest line of its side (`outdated: lines
@@ -399,9 +411,19 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
   right, paired per hunk, coloured by your diff filter). `v` selects lines,
   `c` asks the agent about them as in Changes; the comment names the commit
   or the range shown, and its lines keep their marker (`●`, `▐` over
-  several) across commits and layouts. `a` toggles a drawer at the bottom with the chat's end, which
-  opens when a comment is sent or a permission prompt comes up (`y`/`n`
-  answer it there; a question needs the chat). `esc` goes back to the chat.
+  several) across commits and layouts; the cursor's line has the header's
+  background. With the cursor on one of its lines, the comment's thread
+  with the agent shows under its last line like a merge request's thread (`you · queued`
+  until the agent takes it, then `you · c3`, `waiting for the agent…`), the
+  agent's replies below it, and folds away when the cursor leaves them;
+  threads the agent opened on the repo's files do the same. `enter` on a
+  line with threads (the merge request's, your drafts, the agent's) opens
+  them in a pane beside the diff, in place of the sidebar (alone on a page
+  narrower than 100 columns): `j`/`k`, `pgup`/`pgdown`, `g`/`G` scroll it,
+  `R`, `A`, `z`, `E`, `X` work as on the line, the editor opens in the
+  pane, and `esc` closes it. `R` on a line of such a thread writes a reply to the agent
+  (`esc` then `enter` sends it). A permission prompt shows below the page
+  (`y`/`n` answer it; a question needs the chat). `esc` goes back to the chat.
 - **Merge request drafts:** with a merge request, `m` writes a draft comment
   on the selected lines instead (`esc` then `enter` saves it). Drafts are
   visible only to you until you submit. GitLab keeps them on the forge as
@@ -423,9 +445,9 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
   one and `X` deletes it. `e` opens the file under the cursor in `$EDITOR`,
   at the cursor's line on the new side (a removed line: the next line kept).
   Saving, editing and deleting wait for the forge or the disk (`saving
-  draft…` in the header); when it refuses, the editor keeps your text. In
-  the drawer, `A` opens a draft on the lines of your last comment to the
-  agent, with the agent's answer to edit.
+  draft…` in the header); when it refuses, the editor keeps your text. On
+  All changes, `A` on a line of a thread with the agent opens a draft on the
+  thread's lines with the agent's last answer to edit.
 - **Replies:** `R` writes a draft reply to a thread: in the Overview to the
   selected thread or general comment, in Changes to the thread on the
   cursor's line (of several, the first open one, else the first). It is a
@@ -480,6 +502,12 @@ j/k select · enter full screen · y copy · pgup/pgdown detail · tab changes �
 To review: `:changes`, move into the diff, `v` to start a selection, `j`/`k`
 to extend it, `c` to comment (the editor opens in insert mode), `esc` then
 `enter` sends it; a commented line gets `●`, commented lines a bar `▐`.
+The cursor's line is set off with the header's background. With the cursor
+on a line of a thread with the agent, the thread shows below the diff and
+`R` replies in it. A click on a comment or thread line in the chat opens the
+thread: on the review page for a comment made there, else in Changes on
+the comment's turn (a thread the agent opened: the latest turn, else all of
+its changes).
 
 ## Modes
 
@@ -547,13 +575,14 @@ Changes tab:
 | `[` / `]` | earlier / later turn, tool call or agent | same |
 | `r` | reload | same |
 | `v` / `c` | — | start a selection / comment |
+| `R` | — | reply to the thread on the cursor's line |
 | `D` / `S` | full host view / side by side | same |
 
 `D` suspends the TUI and runs `git diff` on the snapshots with your pager; `S`
 does the same side by side (delta only).
 
-Review page, both tabs: `1` / `2` Overview / Changes, `a` the agent's
-drawer, `S` submit, `M` choose another merge request, `r` reload, `<` / `>`
+Review page, both tabs: `1` / `2` Overview / Changes, `y` / `n` answer a
+permission prompt, `S` submit, `M` choose another merge request, `r` reload, `<` / `>`
 move the separator between list and detail, or sidebar and diff, `:`
 commands.
 
@@ -563,7 +592,7 @@ commands.
 | `g` / `G` | first / last entry | top / bottom |
 | `tab` / `l` | into the detail | `tab` back to the list |
 | `h` / `esc` | `esc` back to the chat | back to the list |
-| `ctrl+d` / `ctrl+u` | scroll the detail half a page; with the drawer open, the drawer | scroll the detail half a page |
+| `ctrl+d` / `ctrl+u` | scroll the detail half a page | same |
 | `pgdown` / `pgup` | scroll the detail a page | same |
 | `enter` | on a line comment: show it in Changes, on All changes | same |
 | `e` | on a line comment: open its file in `$EDITOR` at its line | same |
@@ -586,11 +615,11 @@ commands.
 | `m` | — | MR draft on the selection, or the cursor's line |
 | `e` | open the shown file in `$EDITOR` | same, at the cursor's line |
 | `E` / `X` | — | edit / delete the draft (or draft reply) on the cursor's line |
-| `R` | — | draft reply to the thread on the cursor's line |
+| `R` | — | reply to the thread with the agent on the cursor's line, else a draft reply to the MR thread there |
+| `enter` | — | open the cursor's line's threads in a scrollable pane beside the diff; `esc` closes it |
+| `A` | — | MR draft with the agent's answer in the cursor line's thread (All changes) |
 | `z` | — | resolve / unresolve the thread on the cursor's line |
-| `a` | show / hide the agent's drawer | same |
-| `ctrl+u` / `ctrl+d` | scroll the drawer | same |
-| `y` / `n` | answer a permission prompt in the drawer | same |
+| `y` / `n` | answer a permission prompt shown below the page | same |
 | `M` | choose another of HEAD's merge requests | same |
 | `r` | read the branch, merge request and threads again | same |
 | `esc` / `q` | back to the chat | `q`: back to the chat |
