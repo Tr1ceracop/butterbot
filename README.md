@@ -604,3 +604,7 @@ double click on it puts it back; each side keeps at least 20 columns, and
 the widths stay for the session, kept within a resized window. Without
 mouse mode `<` and `>` move them. `:mouse off` turns it off, so the
 terminal's text selection works.
+
+## License
+
+[Apache License 2.0](LICENSE)
