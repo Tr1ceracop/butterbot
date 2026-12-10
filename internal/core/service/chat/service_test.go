@@ -513,7 +513,7 @@ func TestNewSessionLogsOnceTheAgentNamesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []domain.AgentLaunch{{SkipPermissions: true, SystemPrompt: domain.ReviewPrompt, ExtraArgs: []string{"--model", "haiku"}}}; !reflect.DeepEqual(fixture.launcher.launches, want) {
+	if want := []domain.AgentLaunch{{SkipPermissions: true, SystemPrompt: domain.SystemPrompt, ExtraArgs: []string{"--model", "haiku"}}}; !reflect.DeepEqual(fixture.launcher.launches, want) {
 		t.Errorf("launches %+v", fixture.launcher.launches)
 	}
 	if !slices.Equal(fixture.launcher.roots, []string{"/work"}) {

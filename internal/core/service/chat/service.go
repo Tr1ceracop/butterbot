@@ -102,7 +102,7 @@ func (service *Service) Open(ctx context.Context, options port.ChatOptions) (por
 	agent, err := service.dependencies.Launcher.Launch(ctx, workspace.AgentDir, domain.AgentLaunch{
 		ResumeSessionID: claim.sessionID,
 		SkipPermissions: options.Yolo,
-		SystemPrompt:    domain.ReviewPrompt,
+		SystemPrompt:    domain.SystemPrompt,
 		ExtraArgs:       options.AgentArgs,
 	})
 	if err != nil {

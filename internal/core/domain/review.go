@@ -103,8 +103,7 @@ type UserComments struct {
 
 func (UserComments) chatEntry() {}
 
-// ReviewPrompt is appended to the agent's system prompt, so it reads the
-// comments RenderForAgent produces.
+// ReviewPrompt tells the agent how to read the comments RenderForAgent produces.
 const ReviewPrompt = `The user reviews changes in a diff viewer and can comment on specific lines. ` +
 	`Such comments reach you as <review_comment> blocks:
 - repo is the repository's directory in your working directory; file is relative to it.
