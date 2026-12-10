@@ -265,7 +265,13 @@ func (store *fakeConversations) Sessions() ([]domain.SessionSummary, error) {
 	defer store.mutex.Unlock()
 	var sessions []domain.SessionSummary
 	for _, sessionID := range store.sessions {
-		sessions = append(sessions, domain.SessionSummary{ID: sessionID, InUse: store.locked[sessionID]})
+		summary := domain.SessionSummary{ID: sessionID, InUse: store.locked[sessionID]}
+		for _, entry := range store.logs[sessionID] {
+			if origin, ok := entry.(domain.SessionOrigin); ok {
+				summary.AgentDir = origin.AgentDir
+			}
+		}
+		sessions = append(sessions, summary)
 	}
 	return sessions, nil
 }
@@ -547,6 +553,7 @@ func TestNewSessionLogsOnceTheAgentNamesIt(t *testing.T) {
 	)
 
 	want := []domain.ChatEntry{
+		domain.SessionOrigin{AgentDir: "/work"},
 		domain.UserText{Text: "hi", At: testTime},
 		domain.AgentReply{Text: "hello"},
 		domain.TurnRecorded{Turn: turn},
@@ -662,6 +669,51 @@ func TestContinueResumesTheNewestFreeSession(t *testing.T) {
 	}
 	if fixture.launcher.launches[0].ResumeSessionID != "s2" || chat.SessionID() != "s2" || fixture.conversations.isLocked("s1") {
 		t.Errorf("launch %+v, session id %q", fixture.launcher.launches[0], chat.SessionID())
+	}
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestContinueOnlyResumesSessionsStartedInTheAgentDir(t *testing.T) {
+	fixture := newFixture()
+	fixture.service.dependencies.AgentDir = "/work/api"
+	fixture.conversations.sessions = []string{"in-root", "in-api", "in-web"}
+	fixture.conversations.logs["in-api"] = []domain.ChatEntry{domain.SessionOrigin{AgentDir: "/work/api"}}
+	fixture.conversations.logs["in-web"] = []domain.ChatEntry{domain.SessionOrigin{AgentDir: "/work/web"}}
+	var warnings strings.Builder
+	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{Continue: true, Warnings: &warnings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chat.SessionID() != "in-api" || !slices.Equal(fixture.launcher.roots, []string{"/work/api"}) {
+		t.Errorf("session id %q, launched in %v", chat.SessionID(), fixture.launcher.roots)
+	}
+	if chat.Workspace().AgentDir != "/work/api" || chat.Workspace().Root != "/work" {
+		t.Errorf("workspace %+v", chat.Workspace())
+	}
+	if warnings.Len() != 0 {
+		t.Errorf("warnings %q", warnings.String())
+	}
+	if err := closeChat(t, chat); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResumingASessionFromAnotherDirWarns(t *testing.T) {
+	fixture := newFixture()
+	fixture.service.dependencies.AgentDir = "/work/api"
+	fixture.conversations.sessions = []string{"legacy"}
+	var warnings strings.Builder
+	chat, err := fixture.service.Open(context.Background(), port.ChatOptions{SessionID: "legacy", Warnings: &warnings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(fixture.launcher.roots, []string{"/work/api"}) {
+		t.Errorf("launched in %v, want the current agent dir", fixture.launcher.roots)
+	}
+	if !strings.Contains(warnings.String(), "began in /work;") {
+		t.Errorf("warnings %q, want one naming the root an old log began in", warnings.String())
 	}
 	if err := closeChat(t, chat); err != nil {
 		t.Fatal(err)

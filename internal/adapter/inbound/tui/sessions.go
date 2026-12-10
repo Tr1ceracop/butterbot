@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -23,14 +24,16 @@ type Exit struct {
 const newSessionArgument = "new"
 
 // sessionChoice is the :sessions list, shown instead of the chat. Row 0
-// starts a new session; row n is sessions[n-1].
+// starts a new session; row n is sessions[n-1]. The first startedHere
+// sessions began where the agent runs, the rest elsewhere.
 type sessionChoice struct {
-	open     bool
-	selected int
-	sessions []domain.SessionSummary
-	loaded   bool
-	loading  bool
-	loadErr  string
+	open        bool
+	selected    int
+	sessions    []domain.SessionSummary
+	startedHere int
+	loaded      bool
+	loading     bool
+	loadErr     string
 }
 
 type sessionsLoadedMsg struct {
@@ -69,10 +72,44 @@ func (chatModel *model) sessionsLoaded(msg sessionsLoadedMsg) {
 		choice.loadErr = msg.err.Error()
 		return
 	}
-	choice.sessions, choice.loaded = msg.sessions, true
+	choice.sessions, choice.startedHere = chatModel.groupByOrigin(msg.sessions)
+	choice.loaded = true
 	if choice.open {
 		choice.selected = chatModel.currentSessionRow()
 	}
+}
+
+// groupByOrigin puts the sessions that began in the agent dir first, each
+// group still most recently used first.
+func (chatModel model) groupByOrigin(sessions []domain.SessionSummary) ([]domain.SessionSummary, int) {
+	workspace := chatModel.chat.Workspace()
+	agentDir := agentDirOf(workspace)
+	var here, elsewhere []domain.SessionSummary
+	for _, summary := range sessions {
+		if summary.StartedIn(workspace.Root) == agentDir {
+			here = append(here, summary)
+		} else {
+			elsewhere = append(elsewhere, summary)
+		}
+	}
+	return append(here, elsewhere...), len(here)
+}
+
+func agentDirOf(workspace domain.Workspace) string {
+	if workspace.AgentDir == "" {
+		return workspace.Root
+	}
+	return workspace.AgentDir
+}
+
+// dirName names dir as the header does: the root's name, then the path
+// below it, e.g. "project/api".
+func dirName(root, dir string) string {
+	relative, err := filepath.Rel(root, dir)
+	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return dir
+	}
+	return filepath.Join(filepath.Base(root), relative)
 }
 
 // currentSessionRow is the row of the session in use, 0 for a new one.
@@ -194,9 +231,22 @@ func (chatModel model) sessionsContent(width, height int, now time.Time) []strin
 		return append(lines, dimStyle.Render("loading…"))
 	}
 	current := chatModel.currentSessionRow()
-	listHeight := max(height-len(lines), 1)
+	firstElsewhere := choice.startedHere + 1
+	listHeight := height - len(lines)
+	if firstElsewhere <= len(choice.sessions) {
+		listHeight--
+	}
+	listHeight = max(listHeight, 1)
 	offset := max(choice.selected-listHeight+1, 0)
+	root := chatModel.chat.Workspace().Root
+	dirWidth := 0
+	for _, summary := range choice.sessions {
+		dirWidth = max(dirWidth, lipgloss.Width(dirName(root, summary.StartedIn(root))))
+	}
 	for index := offset; index < min(len(choice.sessions)+1, offset+listHeight); index++ {
+		if index == firstElsewhere {
+			lines = append(lines, dimStyle.Render("── started in other directories ──"))
+		}
 		marker := "  "
 		if index == current {
 			marker = "▸ "
@@ -205,7 +255,7 @@ func (chatModel model) sessionsContent(width, height int, now time.Time) []strin
 		if index > 0 {
 			summary := choice.sessions[index-1]
 			openElsewhere = summary.InUse && index != current
-			row = sessionRow(summary, now, openElsewhere)
+			row = sessionRow(summary, now, dirName(root, summary.StartedIn(root)), dirWidth, openElsewhere)
 		}
 		line := marker + row
 		switch {
@@ -219,13 +269,14 @@ func (chatModel model) sessionsContent(width, height int, now time.Time) []strin
 	return lines
 }
 
-func sessionRow(summary domain.SessionSummary, now time.Time, openElsewhere bool) string {
+// sessionRow shows dir, where the session began, in a column dirWidth wide.
+func sessionRow(summary domain.SessionSummary, now time.Time, dir string, dirWidth int, openElsewhere bool) string {
 	firstMessage, _, _ := strings.Cut(strings.TrimSpace(summary.FirstMessage), "\n")
 	if firstMessage == "" {
 		firstMessage = "(no message)"
 	}
-	row := fmt.Sprintf("%-8s  %-10s  %8s  %s", shortID(summary.ID), lastUsedText(now, summary.LastUsed),
-		fmt.Sprintf("%d %s", summary.Turns, plural(summary.Turns, "turn", "turns")), firstMessage)
+	row := fmt.Sprintf("%-8s  %-10s  %8s  %-*s  %s", shortID(summary.ID), lastUsedText(now, summary.LastUsed),
+		fmt.Sprintf("%d %s", summary.Turns, plural(summary.Turns, "turn", "turns")), dirWidth, dir, firstMessage)
 	if openElsewhere {
 		row += "  (open elsewhere)"
 	}

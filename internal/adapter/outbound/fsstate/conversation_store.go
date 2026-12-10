@@ -83,7 +83,7 @@ func (store *ConversationStore) Sessions() ([]domain.SessionSummary, error) {
 	return sessions, nil
 }
 
-// summarize reads a log's first message and turns. Lines it cannot read
+// summarize reads a log's first message, turns and starting directory. Lines it cannot read
 // are skipped: one damaged log must not hide the others.
 func (store *ConversationStore) summarize(sessionID string) (domain.SessionSummary, error) {
 	summary := domain.SessionSummary{ID: sessionID}
@@ -102,6 +102,11 @@ func (store *ConversationStore) summarize(sessionID string) (domain.SessionSumma
 		var record logRecord
 		if json.Unmarshal(line, &record) == nil {
 			switch record.Kind {
+			case "session_origin":
+				var origin domain.SessionOrigin
+				if summary.AgentDir == "" && json.Unmarshal(record.Entry, &origin) == nil {
+					summary.AgentDir = origin.AgentDir
+				}
 			case "turn_recorded":
 				summary.Turns++
 			case "user_text":
@@ -276,6 +281,8 @@ func (store *ConversationStore) logPath(sessionID string) string {
 func encodeEntry(entry domain.ChatEntry) ([]byte, error) {
 	var kind string
 	switch entry.(type) {
+	case domain.SessionOrigin:
+		kind = "session_origin"
 	case domain.UserText:
 		kind = "user_text"
 	case domain.UserComments:
@@ -315,6 +322,8 @@ func (store *ConversationStore) decodeEntry(line []byte) (entry domain.ChatEntry
 		return nil, false, err
 	}
 	switch record.Kind {
+	case "session_origin":
+		return decodeAs[domain.SessionOrigin](record.Entry)
 	case "user_text":
 		return decodeAs[domain.UserText](record.Entry)
 	case "user_comments":

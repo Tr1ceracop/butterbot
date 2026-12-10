@@ -9,6 +9,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"git.tr1ceracop.de/gitea_admin/butterbot/internal/platform/gitexec"
 )
@@ -25,11 +26,12 @@ type LayoutOptions struct {
 	StateDir string
 }
 
-// Layout is where the workspace and its state are. The agent runs in Root,
-// as Claude keys its sessions by working directory.
+// Layout is where the workspace and its state are, and where the agent runs.
 type Layout struct {
 	Root     string
 	StateDir string
+	// AgentDir is inside Root, or Root itself.
+	AgentDir string
 }
 
 func (layout Layout) SnapshotsDir() string { return filepath.Join(layout.StateDir, "snapshots") }
@@ -57,12 +59,20 @@ func (layout Layout) WorkspaceKey() string {
 // from WorkingDir up holding a .butterbot/, else the git top level of
 // WorkingDir, else WorkingDir. The search checks Home only when it starts
 // there, and stops at Home.
+//
+// The agent runs in the git top level of WorkingDir when that is inside the
+// root, else in WorkingDir; with Dir set, in the root.
 func Locate(ctx context.Context, options LayoutOptions) (Layout, error) {
 	root, err := locateRoot(ctx, options)
 	if err != nil {
 		return Layout{}, err
 	}
-	layout := Layout{Root: root, StateDir: filepath.Join(root, DirName)}
+	layout := Layout{Root: root, StateDir: filepath.Join(root, DirName), AgentDir: root}
+	if options.Dir == "" {
+		if layout.AgentDir, err = locateAgentDir(ctx, options.WorkingDir, root); err != nil {
+			return Layout{}, err
+		}
+	}
 	if options.StateDir != "" {
 		if layout.StateDir, err = resolveDir(options.StateDir, false); err != nil {
 			return Layout{}, err
@@ -86,6 +96,29 @@ func locateRoot(ctx context.Context, options LayoutOptions) (string, error) {
 		return resolveDir(topLevel, true)
 	}
 	return workingDir, nil
+}
+
+func locateAgentDir(ctx context.Context, workingDir, root string) (string, error) {
+	workingDir, err := resolveDir(workingDir, true)
+	if err != nil {
+		return "", err
+	}
+	if !isInside(workingDir, root) {
+		return root, nil
+	}
+	topLevel, err := gitexec.Run(ctx, workingDir, "rev-parse", "--show-toplevel")
+	if err != nil || topLevel == "" {
+		return workingDir, nil
+	}
+	if topLevel, err = resolveDir(topLevel, true); err != nil || !isInside(topLevel, root) {
+		return workingDir, nil
+	}
+	return topLevel, nil
+}
+
+func isInside(dir, root string) bool {
+	relative, err := filepath.Rel(root, dir)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
 }
 
 func searchUp(start, home string) (string, bool) {

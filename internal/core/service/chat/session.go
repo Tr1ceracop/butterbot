@@ -891,6 +891,7 @@ func (session *session) bind(sessionID string) {
 		}
 	}
 	session.sessionID = sessionID
+	session.persist(domain.SessionOrigin{AgentDir: session.workspace.AgentDir})
 	pending := session.pending
 	session.pending = nil
 	for _, entry := range pending {

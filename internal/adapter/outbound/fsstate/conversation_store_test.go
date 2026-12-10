@@ -15,6 +15,7 @@ import (
 func TestConversationStoreRoundTripsEveryKind(t *testing.T) {
 	store := NewConversationStore(t.TempDir(), nil)
 	entries := []domain.ChatEntry{
+		domain.SessionOrigin{AgentDir: "/work/api"},
 		domain.UserText{Text: "fix the bug", At: time.Date(2026, 11, 14, 9, 30, 0, 0, time.UTC)},
 		domain.UserComments{
 			Comments: []domain.ReviewComment{{
@@ -134,6 +135,7 @@ func TestConversationStoreSummarizesSessions(t *testing.T) {
 	dir := t.TempDir()
 	store := NewConversationStore(dir, nil)
 	entries := []domain.ChatEntry{
+		domain.SessionOrigin{AgentDir: "/work/api"},
 		domain.AgentReply{Text: "hello"},
 		domain.UserText{Text: "fix the bug"},
 		domain.TurnRecorded{Turn: domain.Turn{Index: 1}},
@@ -179,7 +181,7 @@ func TestConversationStoreSummarizesSessions(t *testing.T) {
 		byID[summary.ID] = summary
 	}
 	want := map[string]domain.SessionSummary{
-		"held": {ID: "held", FirstMessage: "fix the bug", Turns: 2, InUse: true},
+		"held": {ID: "held", FirstMessage: "fix the bug", Turns: 2, InUse: true, AgentDir: "/work/api"},
 		"free": {ID: "free"},
 	}
 	if !reflect.DeepEqual(byID, want) {

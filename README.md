@@ -64,7 +64,7 @@ butterbot completion bash|zsh|fish
 | `--dir DIR` | workspace root (default: see below) |
 | `--state DIR` | keep sessions and snapshots in DIR instead of `<root>/.butterbot` |
 | `-s`, `--session ID` | resume the session ID, or the only one whose ID starts with it; alone, start with the session list (`:sessions`) |
-| `-c`, `--continue` | resume the most recently used session no other butterbot has open |
+| `-c`, `--continue` | resume the most recently used session that began in the agent's directory and no other butterbot has open |
 | `--yolo` | skip permission prompts (`--dangerously-skip-permissions`) |
 | `--agent-type TYPE` | the agent: `claude` (Claude Code, default; the only one so far) |
 | `--agent` | the arguments after `--` are the agent command, run instead of `claude` |
@@ -209,8 +209,10 @@ days is a warning.
 
 - **Workspace.** The root is `--dir`, else the nearest directory from the
   working directory up that holds a `.butterbot/` (the search stops at `$HOME`),
-  else the git top level, else the working directory. The agent always runs in
-  the root, as Claude keys sessions by working directory. The workspace's repos
+  else the git top level, else the working directory. The agent runs in the
+  git top level of the working directory when that is inside the root, else in
+  the working directory; with `--dir`, in the root. The header names that
+  directory when it is not the root. The workspace's repos
   are the root if it is a git repo, else the git repos directly below it: start
   once in the parent of several repos, and later runs find it from any of them.
 - **State.** `.butterbot/` (or `--state`) holds
@@ -220,7 +222,10 @@ days is a warning.
   never shows in `git status`.
 - **Sessions.** Claude owns them. Each run starts a new session; `-s ID`,
   `-c` or `:session ID` resumes one, which no other butterbot may hold (`flock`
-  on `<session>.lock`). The
+  on `<session>.lock`). Any session of the workspace can be resumed from any of
+  its directories, and then runs where the agent runs now; butterbot warns, as
+  its MCP servers and settings may differ. `:sessions` shows each session's
+  directory and lists the ones that began here first, then the others. The
   session log keeps what Claude's transcript does not: tool output (up to
   64 KB per call), turn records with snapshots and stats, review comments,
   permission answers. A resumed session renders its history from it.

@@ -215,3 +215,29 @@ func TestContinueFlagResumesTheLatestSession(t *testing.T) {
 		}
 	}
 }
+
+func TestHeaderNameShowsTheAgentDirAndItsBranch(t *testing.T) {
+	repos := []domain.WorkspaceRepo{
+		{Name: "api", Path: "/work/api", Branch: "feat/x"},
+		{Name: "web", Path: "/work/web", Branch: "main"},
+	}
+	cases := []struct {
+		name       string
+		workspace  domain.Workspace
+		wantName   string
+		wantBranch string
+	}{
+		{"single repo at the root", domain.Workspace{Root: "/repo", AgentDir: "/repo", Repos: []domain.WorkspaceRepo{{Path: "/repo", Branch: "develop"}}}, "repo", "develop"},
+		{"multi-repo root", domain.Workspace{Root: "/work", AgentDir: "/work", Repos: repos}, "work", ""},
+		{"repo below the root", domain.Workspace{Root: "/work", AgentDir: "/work/api", Repos: repos}, "work/api", "feat/x"},
+		{"plain dir below the root", domain.Workspace{Root: "/work", AgentDir: "/work/notes/deep", Repos: repos}, "work/notes/deep", ""},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			name, branch := headerName(testCase.workspace)
+			if name != testCase.wantName || branch != testCase.wantBranch {
+				t.Errorf("got %q, %q; want %q, %q", name, branch, testCase.wantName, testCase.wantBranch)
+			}
+		})
+	}
+}

@@ -28,6 +28,8 @@ type fakeChat struct {
 	renderErr  error
 	// cannotInterrupt takes the Interrupt capability away.
 	cannotInterrupt bool
+	// agentDir is where the agent runs; "" is the workspace root.
+	agentDir string
 
 	// running is the turn under way, 0 for none.
 	running int

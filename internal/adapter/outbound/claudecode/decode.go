@@ -391,7 +391,7 @@ func (decoder *decoder) identify(kind domain.TaskKind, fields taskFields) []doma
 }
 
 // worktreeOf is where Claude Code puts a subagent's worktree: below the
-// repo it runs in, which is the workspace root, on a branch named after it.
+// directory it runs in, a repo's top level, on a branch named after it.
 // Only a foreground subagent's result reports it.
 func (decoder *decoder) worktreeOf(agentID string) *domain.AgentWorktree {
 	root := decoder.workspaceRoot

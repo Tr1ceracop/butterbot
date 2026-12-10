@@ -62,13 +62,16 @@ and line-level review comments.
 
 The workspace root is --dir, else the nearest directory from here up (stopping
 at $HOME) that holds a .butterbot/, else the git top level, else the working
-directory. The agent runs in the root; butterbot keeps its sessions and
-snapshots in <root>/.butterbot/, or in --state.
+directory. butterbot keeps its sessions and snapshots in <root>/.butterbot/, or
+in --state. The agent runs in the git top level of the working directory when
+that is inside the root, else in the working directory; with --dir, in the
+root.
 
 Each run starts a new session. --session <id> resumes one; a unique prefix of
 its ID will do, such as the short ID in the status bar. --session alone opens
 the list of sessions, as :sessions does in the chat. --continue resumes the
-most recently used session no other butterbot has open.
+most recently used session that began where the agent runs and no other
+butterbot has open.
 
 "butterbot review [repo]" opens the chat on the review of a repo's
 checked-out branch, as :review does in the chat. "butterbot forges" opens it
@@ -202,7 +205,7 @@ func New(newChat ChatFactory, newReview ReviewFactory, newForges ForgesFactory, 
 	flagSet := command.Flags()
 	flagSet.StringVarP(&sessionID, "session", "s", "", "resume the session with this `id` or ID prefix; alone, list the sessions")
 	flagSet.Lookup("session").NoOptDefVal = listSessionsValue
-	flagSet.BoolVarP(&continueSession, "continue", "c", false, "resume the most recently used session not open elsewhere")
+	flagSet.BoolVarP(&continueSession, "continue", "c", false, "resume the most recently used session begun here and not open elsewhere")
 	command.MarkFlagsMutuallyExclusive("session", "continue")
 	_ = command.RegisterFlagCompletionFunc("session", func(cmd *cobra.Command, _ []string, toComplete string) ([]cobra.Completion, cobra.ShellCompDirective) {
 		return completeSessions(cmd, toComplete)
@@ -290,12 +293,9 @@ func runChat(cmd *cobra.Command, factories factories, settings Settings, options
 			notices = append(notices, strings.Split(text, "\n")...)
 		}
 		workspace := session.Workspace()
-		var branch string
-		if len(workspace.Repos) == 1 && workspace.Repos[0].Path == workspace.Root {
-			branch = workspace.Repos[0].Branch
-		}
+		name, branch := headerName(workspace)
 		exit, err := runTUI(cmd.Context(), session, tui.Options{
-			Name:         filepath.Base(workspace.Root),
+			Name:         name,
 			Branch:       branch,
 			RootDir:      workspace.Root,
 			Notices:      notices,
@@ -340,4 +340,23 @@ var isTerminal = isTTY
 func isTTY(stream any) bool {
 	file, ok := stream.(*os.File)
 	return ok && term.IsTerminal(int(file.Fd()))
+}
+
+// headerName names the workspace and, when the agent runs below its root,
+// the agent's directory, e.g. "project/api"; branch is the agent dir's.
+func headerName(workspace domain.Workspace) (name, branch string) {
+	agentDir := workspace.AgentDir
+	if agentDir == "" {
+		agentDir = workspace.Root
+	}
+	name = filepath.Base(workspace.Root)
+	if relative, err := filepath.Rel(workspace.Root, agentDir); err == nil && relative != "." {
+		name += string(filepath.Separator) + relative
+	}
+	for _, repo := range workspace.Repos {
+		if repo.Path == agentDir {
+			branch = repo.Branch
+		}
+	}
+	return name, branch
 }

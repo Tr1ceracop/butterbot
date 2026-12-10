@@ -4,10 +4,12 @@ import "errors"
 
 var ErrNoDefaultBranch = errors.New("no default branch: neither origin/HEAD nor main or master")
 
-// Workspace is the directory the agent works in, and the git repos it holds.
+// Workspace is the directory butterbot watches, and the git repos it holds.
 type Workspace struct {
 	Root  string
 	Repos []WorkspaceRepo
+	// AgentDir is where the agent runs: Root, or a directory inside it.
+	AgentDir string
 }
 
 // WorkspaceRepo is a repo's worktree inside the workspace. Name is the

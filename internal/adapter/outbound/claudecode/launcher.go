@@ -40,16 +40,16 @@ func (launcher *Launcher) Capabilities() domain.AgentCapabilities {
 	return domain.AgentCapabilities{Resume: true, PermissionPrompts: true, Interrupt: true, MidTurnMessages: true, ModelChoice: true, MCPServers: true}
 }
 
-func (launcher *Launcher) Launch(ctx context.Context, workspaceRoot string, launch domain.AgentLaunch) (port.AgentSession, error) {
+func (launcher *Launcher) Launch(ctx context.Context, dir string, launch domain.AgentLaunch) (port.AgentSession, error) {
 	process, err := launcher.spawner.Spawn(ctx, port.ProcessSpec{
-		Dir:      workspaceRoot,
+		Dir:      dir,
 		Argv:     append(slices.Clone(launcher.command), launchFlags(launch)...),
 		KillArgv: launcher.killCommand,
 	})
 	if err != nil {
 		return nil, err
 	}
-	return startSession(process, workspaceRoot), nil
+	return startSession(process, dir), nil
 }
 
 // launchFlags make claude speak stream-json both ways, so the session

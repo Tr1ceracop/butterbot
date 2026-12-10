@@ -2,6 +2,8 @@ package tui
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +77,52 @@ func TestSessionsListSwitchesToTheChosenSession(t *testing.T) {
 	expectQuit(t, cmd)
 	if want := (Exit{Switch: true, SessionID: "bbbb2222-0002"}); chatModel.exit != want {
 		t.Errorf("exit %+v, want %+v", chatModel.exit, want)
+	}
+}
+
+func TestSessionsListPutsSessionsFromOtherDirsLast(t *testing.T) {
+	chatModel := newTestModel(&fakeChat{agentDir: "/work/api"})
+	now := time.Now()
+	chatModel.listSessions = func() ([]domain.SessionSummary, error) {
+		return []domain.SessionSummary{
+			{ID: "root0000-0001", LastUsed: now, FirstMessage: "in the root"},
+			{ID: "apiA0000-0002", LastUsed: now.Add(-time.Hour), FirstMessage: "first in api", AgentDir: "/work/api"},
+			{ID: "webB0000-0003", LastUsed: now.Add(-2 * time.Hour), FirstMessage: "in web", AgentDir: "/work/web"},
+			{ID: "apiC0000-0004", LastUsed: now.Add(-3 * time.Hour), FirstMessage: "second in api", AgentDir: "/work/api"},
+		}, nil
+	}
+	chatModel = pressAndRun(t, chatModel, expandCommands([]tea.KeyPressMsg{command("sessions")})...)
+	var order []string
+	for _, summary := range chatModel.sessionChoice.sessions {
+		order = append(order, summary.ID)
+	}
+	if want := []string{"apiA0000-0002", "apiC0000-0004", "root0000-0001", "webB0000-0003"}; !slices.Equal(order, want) {
+		t.Errorf("order %v, want %v", order, want)
+	}
+
+	lines := strings.Split(ansiStrip(chatModel.bodyView()), "\n")
+	row := func(text string) int {
+		t.Helper()
+		for index, line := range lines {
+			if strings.Contains(line, text) {
+				return index
+			}
+		}
+		t.Fatalf("no line with %q in\n%s", text, strings.Join(lines, "\n"))
+		return -1
+	}
+	separator := row("started in other directories")
+	if !(row("second in api") < separator && separator < row("in the root")) {
+		t.Errorf("separator not between the groups:\n%s", strings.Join(lines, "\n"))
+	}
+	for message, dir := range map[string]string{"first in api": "work/api", "in the root": "work", "in web": "work/web"} {
+		assertContains(t, lines[row(message)], fmt.Sprintf("turns  %-8s  %s", dir, message))
+	}
+
+	chatModel, cmd := press(t, chatModel, letter('j'), letter('j'), letter('j'), enterKey)
+	expectQuit(t, cmd)
+	if chatModel.exit.SessionID != "root0000-0001" {
+		t.Errorf("chose %q, want the first session from another dir", chatModel.exit.SessionID)
 	}
 }
 

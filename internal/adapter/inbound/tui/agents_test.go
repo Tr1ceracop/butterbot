@@ -16,7 +16,7 @@ func (chat *fakeChat) Workspace() domain.Workspace {
 	if repos == nil {
 		repos = []domain.WorkspaceRepo{{Name: "api", Path: "/work/api"}}
 	}
-	return domain.Workspace{Root: "/work", Repos: repos}
+	return domain.Workspace{Root: "/work", Repos: repos, AgentDir: chat.agentDir}
 }
 
 func agentCall(id, agentType, description string, background bool) domain.ChatUpdate {

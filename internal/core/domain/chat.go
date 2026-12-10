@@ -96,6 +96,11 @@ type TurnRecorded struct {
 	Turn Turn
 }
 
+// SessionOrigin logs where the agent ran when the session began.
+type SessionOrigin struct {
+	AgentDir string
+}
+
 // SubagentIdentified logs the agent's own ID for a subagent call.
 type SubagentIdentified struct {
 	ToolUseID string
@@ -110,6 +115,7 @@ type TaskUpdated struct {
 }
 
 func (UserText) chatEntry()           {}
+func (SessionOrigin) chatEntry()      {}
 func (TaskUpdated) chatEntry()        {}
 func (SubagentIdentified) chatEntry() {}
 func (AgentReply) chatEntry()         {}

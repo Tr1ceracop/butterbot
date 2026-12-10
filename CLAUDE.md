@@ -4,8 +4,9 @@
 per-turn diffs, line-level review comments. The agent sits behind
 `port.AgentLauncher`; Claude Code (`claude -p` stream-json) is its only adapter. It runs in any directory; meeseeks runs it against the agent in its sandboxes.
 
-Vocabulary: the *workspace* is the directory the agent runs in (its root) and
-the git repos it holds; the *state dir* is `.butterbot/` (or `--state`) with
+Vocabulary: the *workspace* is the directory butterbot watches (its root) and
+the git repos it holds; the *agent dir* is where the agent runs, the root or a
+directory inside it; the *state dir* is `.butterbot/` (or `--state`) with
 `sessions/<workspace key>/` and `snapshots/` (shareable across workspaces).
 
 ## Architecture: hexagonal (ports & adapters)

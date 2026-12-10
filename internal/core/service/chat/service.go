@@ -21,6 +21,8 @@ type Dependencies struct {
 	// Files locates edits the agent reports without a patch; nil leaves
 	// them unlocated.
 	Files port.FileSource
+	// AgentDir is where the agent runs; "" is the workspace root.
+	AgentDir string
 	// Now defaults to time.Now.
 	Now func() time.Time
 	// CloseGrace is how long Close waits for an interrupted turn to end
@@ -69,18 +71,27 @@ func (service *Service) Open(ctx context.Context, options port.ChatOptions) (por
 	if err != nil {
 		return nil, err
 	}
-	if len(workspace.Repos) == 0 && options.Warnings != nil {
-		_, _ = io.WriteString(options.Warnings, "no git repo in "+workspace.Root+"; turns have no diffs\n")
+	workspace.AgentDir = service.dependencies.AgentDir
+	if workspace.AgentDir == "" {
+		workspace.AgentDir = workspace.Root
+	}
+	if len(workspace.Repos) == 0 {
+		warn(options.Warnings, "no git repo in "+workspace.Root+"; turns have no diffs")
 	}
 	claim := sessionClaim{release: func() error { return nil }}
 	switch {
 	case options.Continue:
-		claim, err = service.claimNewest()
+		claim, err = service.claimNewest(workspace)
 	case options.SessionID != "":
 		claim, err = service.claim(options.SessionID)
 	}
 	if err != nil {
 		return nil, err
+	}
+	if claim.sessionID != "" {
+		if origin := claim.summary.StartedIn(workspace.Root); origin != workspace.AgentDir {
+			warn(options.Warnings, "session "+claim.sessionID+" began in "+origin+"; its MCP servers and settings may differ here")
+		}
 	}
 	var history []domain.ChatEntry
 	if claim.sessionID != "" {
@@ -88,7 +99,7 @@ func (service *Service) Open(ctx context.Context, options port.ChatOptions) (por
 			return nil, errors.Join(err, claim.release())
 		}
 	}
-	agent, err := service.dependencies.Launcher.Launch(ctx, workspace.Root, domain.AgentLaunch{
+	agent, err := service.dependencies.Launcher.Launch(ctx, workspace.AgentDir, domain.AgentLaunch{
 		ResumeSessionID: claim.sessionID,
 		SkipPermissions: options.Yolo,
 		SystemPrompt:    domain.ReviewPrompt,
@@ -104,17 +115,29 @@ func (service *Service) Sessions() ([]domain.SessionSummary, error) {
 	return service.dependencies.Conversations.Sessions()
 }
 
+func warn(warnings io.Writer, text string) {
+	if warnings != nil {
+		_, _ = io.WriteString(warnings, text+"\n")
+	}
+}
+
 type sessionClaim struct {
 	sessionID string
+	summary   domain.SessionSummary
 	release   func() error
 }
 
-func (service *Service) claimNewest() (sessionClaim, error) {
+// claimNewest takes the most recently used free session that began where
+// the agent runs now.
+func (service *Service) claimNewest(workspace domain.Workspace) (sessionClaim, error) {
 	sessions, err := service.dependencies.Conversations.Sessions()
 	if err != nil {
 		return sessionClaim{}, err
 	}
 	for _, summary := range sessions {
+		if summary.StartedIn(workspace.Root) != workspace.AgentDir {
+			continue
+		}
 		release, err := service.dependencies.Conversations.Lock(summary.ID)
 		if errors.Is(err, domain.ErrSessionInUse) {
 			continue
@@ -122,7 +145,7 @@ func (service *Service) claimNewest() (sessionClaim, error) {
 		if err != nil {
 			return sessionClaim{}, err
 		}
-		return sessionClaim{sessionID: summary.ID, release: release}, nil
+		return sessionClaim{sessionID: summary.ID, summary: summary, release: release}, nil
 	}
 	return sessionClaim{}, domain.ErrNoSessionToResume
 }
@@ -140,5 +163,5 @@ func (service *Service) claim(sessionID string) (sessionClaim, error) {
 	if err != nil {
 		return sessionClaim{}, err
 	}
-	return sessionClaim{sessionID: found.ID, release: release}, nil
+	return sessionClaim{sessionID: found.ID, summary: found, release: release}, nil
 }

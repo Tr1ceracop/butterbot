@@ -23,6 +23,17 @@ type SessionSummary struct {
 	Turns        int
 	// InUse is set while a butterbot holds the session, this one included.
 	InUse bool
+	// AgentDir is where the session began; "" for logs older than that
+	// record, which all began in the workspace root.
+	AgentDir string
+}
+
+// StartedIn is the directory the session began in.
+func (summary SessionSummary) StartedIn(root string) string {
+	if summary.AgentDir == "" {
+		return root
+	}
+	return summary.AgentDir
 }
 
 // FindSession picks the session named id, else the only one whose ID

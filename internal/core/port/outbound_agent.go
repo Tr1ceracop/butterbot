@@ -11,9 +11,8 @@ import (
 // domain events.
 type AgentLauncher interface {
 	Capabilities() domain.AgentCapabilities
-	// Launch runs the agent in workspaceRoot, where it keeps its sessions;
-	// cancelling ctx stops it.
-	Launch(ctx context.Context, workspaceRoot string, launch domain.AgentLaunch) (AgentSession, error)
+	// Launch runs the agent in dir; cancelling ctx stops it.
+	Launch(ctx context.Context, dir string, launch domain.AgentLaunch) (AgentSession, error)
 }
 
 // AgentSession is a running agent that takes one message at a time.

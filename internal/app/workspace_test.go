@@ -100,11 +100,51 @@ func TestLocateHonoursDirAndState(t *testing.T) {
 	mkdirs(t, dir, filepath.Join(home, fsstate.DirName))
 	t.Chdir(home)
 	layout := locate(t, fsstate.LayoutOptions{WorkingDir: home, Home: home, Dir: "elsewhere", StateDir: "state/nested"})
-	if layout.Root != dir || layout.StateDir != filepath.Join(home, "state", "nested") {
+	if layout.Root != dir || layout.StateDir != filepath.Join(home, "state", "nested") || layout.AgentDir != dir {
 		t.Errorf("layout %+v", layout)
 	}
 	if _, err := fsstate.Locate(context.Background(), fsstate.LayoutOptions{WorkingDir: home, Dir: filepath.Join(home, "missing")}); err == nil {
 		t.Error("a missing --dir is no error")
+	}
+}
+
+func TestLocateRunsTheAgentInTheNearestRepoInsideTheRoot(t *testing.T) {
+	isolateGitConfig(t)
+	home := resolvedTempDir(t)
+	outer := newRepo(t, filepath.Join(home, "outer"), nil)
+	root := filepath.Join(outer, "workspace")
+	api := newRepo(t, filepath.Join(root, "api"), map[string]string{"internal/x.txt": "x\n"})
+	plain := filepath.Join(root, "notes", "deep")
+	mkdirs(t, plain, filepath.Join(root, fsstate.DirName))
+
+	cases := []struct {
+		name       string
+		workingDir string
+		want       string
+	}{
+		{"root", root, root},
+		{"repo top level", api, api},
+		{"inside a repo", filepath.Join(api, "internal"), api},
+		{"git top level above the root", plain, plain},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			layout := locate(t, fsstate.LayoutOptions{WorkingDir: testCase.workingDir, Home: home})
+			if layout.Root != root || layout.AgentDir != testCase.want {
+				t.Errorf("root %s, agent dir %s; want root %s, agent dir %s", layout.Root, layout.AgentDir, root, testCase.want)
+			}
+		})
+	}
+}
+
+func TestLocateRunsTheAgentInTheWorkingDirWithoutGit(t *testing.T) {
+	isolateGitConfig(t)
+	home := resolvedTempDir(t)
+	root := filepath.Join(home, "work")
+	deep := filepath.Join(root, "a", "b")
+	mkdirs(t, deep, filepath.Join(root, fsstate.DirName))
+	if layout := locate(t, fsstate.LayoutOptions{WorkingDir: deep, Home: home}); layout.AgentDir != deep {
+		t.Errorf("agent dir %s, want the working dir %s", layout.AgentDir, deep)
 	}
 }
 

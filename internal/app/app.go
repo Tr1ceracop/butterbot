@@ -122,6 +122,7 @@ func newChat(layout fsstate.Layout, launcher port.AgentLauncher) *chat.Service {
 		Conversations: fsstate.NewConversationStore(layout.SessionsDir(), claudecode.DescribeTool),
 		DiffRenderer:  git.NewDiffRenderer(layout.SnapshotsDir()),
 		Files:         localfs.FileSource{},
+		AgentDir:      layout.AgentDir,
 	})
 }
 
